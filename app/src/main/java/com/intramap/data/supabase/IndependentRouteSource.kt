@@ -38,6 +38,12 @@ internal class IndependentRouteSource(private val client: SupabaseClient) {
         })
     }
 
+    suspend fun deleteUnimported(recordingId: String) {
+        client.postgrest.rpc("delete_unimported_walking_recording", buildJsonObject {
+            put("p_recording", recordingId)
+        })
+    }
+
     suspend fun list(draftId: String, floorKey: String): List<IndependentRouteSnapshot> =
         client.from("independent_route_imports").select {
             filter { eq("version_id", draftId); eq("floor_key", floorKey) }
