@@ -3,6 +3,7 @@ package com.intramap.ui.admin
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -11,9 +12,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -22,25 +23,23 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.intramap.BuildConfig
-import com.intramap.data.model.PathRecordingPoint
 import com.intramap.data.repository.SavedWalkingDraft
 import com.intramap.data.repository.WalkingDraftStore
+import com.intramap.data.supabase.RecordingPlaceSubmissionSource
 import com.intramap.data.supabase.SupabaseClientFactory
 import com.intramap.data.supabase.SupabaseMappingDataSource
-import com.intramap.domain.mapping.WalkingSample
-import com.intramap.domain.mapping.WalkingTrace
+import com.intramap.domain.mapping.*
 import com.intramap.ui.navigation.NavigationMotionControls
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
-import io.github.jan.supabase.postgrest.from
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
 import java.io.File
-import kotlin.math.min
+import kotlin.math.*
 
 @Composable
-fun PathRecordingScreen(buildingId: String, floorKey: String, startAnchorKey: String?, onBack: () -> Unit) {
+fun PathRecordingScreen(buildingId: String,floorKey: String,startAnchorKey: String?,onBack: () -> Unit) {
     val client = SupabaseClientFactory.client
     val userId = client?.auth?.currentUserOrNull()?.id
     if (client == null || userId == null || buildingId.isBlank() || floorKey.isBlank()) {
@@ -50,23 +49,23 @@ fun PathRecordingScreen(buildingId: String, floorKey: String, startAnchorKey: St
         }
         return
     }
-    key(userId,buildingId,floorKey) {
-        RecoverableRecorder(client,"${BuildConfig.SUPABASE_URL}|$userId",buildingId,floorKey,startAnchorKey,onBack)
-    }
+    key(userId,buildingId,floorKey) { RecoverableRecorder(client,"${BuildConfig.SUPABASE_URL}|$userId",buildingId,floorKey,startAnchorKey,onBack) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RecoverableRecorder(client: SupabaseClient, account: String, buildingId: String, floorKey: String, startAnchorKey: String?, onBack: () -> Unit) {
+private fun RecoverableRecorder(client: SupabaseClient,account: String,buildingId: String,floorKey: String,startAnchorKey: String?,onBack: () -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val source = remember(client) { SupabaseMappingDataSource(client) }
-    val store = remember(account,buildingId,floorKey) {
-        WalkingDraftStore.open(File(context.noBackupFilesDir,"walking_drafts"),account,buildingId,floorKey)
-    }
+    val submitter = remember(client) { RecordingPlaceSubmissionSource(client) }
+    val store = remember(account,buildingId,floorKey) { WalkingDraftStore.open(File(context.noBackupFilesDir,"walking_drafts"),account,buildingId,floorKey) }
     var trace by remember { mutableStateOf<WalkingTrace?>(null) }
     var points by remember { mutableStateOf(emptyList<WalkingSample>()) }
+    var places by remember { mutableStateOf<RoutePlaceEdits?>(null) }
+    var checkpointFormat by remember { mutableIntStateOf(1) }
+    var selectedSample by remember { mutableIntStateOf(0) }
     var recordingId by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableLongStateOf(0L) }
     var savedRevision by remember { mutableLongStateOf(-1L) }
@@ -76,6 +75,7 @@ private fun RecoverableRecorder(client: SupabaseClient, account: String, buildin
     var saveError by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
+    var submissionFeedback by remember { mutableStateOf(false) }
     var running by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf(false) }
     var uploadAttempted by remember { mutableStateOf(false) }
@@ -83,14 +83,17 @@ private fun RecoverableRecorder(client: SupabaseClient, account: String, buildin
     var leave by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
     var resume by remember { mutableStateOf(false) }
+    var cameraMode by remember { mutableStateOf(true) }
+    var cameraEpoch by remember { mutableIntStateOf(0) }
     var markerName by remember { mutableStateOf("") }
     var markerType by remember { mutableStateOf("ROOM") }
-    var status by remember { mutableStateOf("Checking saved recording...") }
-
+    var status by remember { mutableStateOf("Checking saved recording…") }
+    fun currentSnapshot() = SavedWalkingDraft(account,buildingId,floorKey,requireNotNull(recordingId),points.toList(),revision,uploadAttempted,submitted,
+        formatVersion = checkpointFormat,places = places?.places.orEmpty().toList())
     fun persist(): Deferred<Unit>? {
-        val id = recordingId ?: return null
+        if (recordingId == null) return null
         revision++
-        val snapshot = SavedWalkingDraft(account,buildingId,floorKey,id,points.toList(),revision,uploadAttempted,submitted)
+        val snapshot = currentSnapshot()
         val ticket = store.save(snapshot)
         scope.launch {
             try {
@@ -100,10 +103,8 @@ private fun RecoverableRecorder(client: SupabaseClient, account: String, buildin
                 if (savedRevision >= revision) saveError = false
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
-                if (recordingId != snapshot.recordingId) return@launch
-                if (snapshot.revision > savedRevision) {
-                    saveError = true; reviewing = true
-                    status = "Local save failed. Tracking paused. Retry saving before leaving."
+                if (recordingId == snapshot.recordingId && snapshot.revision > savedRevision) {
+                    saveError = true; reviewing = true; status = "Local save failed. Tracking paused. Retry saving before leaving."
                 }
             }
         }
@@ -115,149 +116,243 @@ private fun RecoverableRecorder(client: SupabaseClient, account: String, buildin
             val saved = store.load().await()
             if (saved != null) {
                 trace = WalkingTrace.restore(saved.samples); points = saved.samples
+                places = RoutePlaceEdits.restore(points,saved.places,frozen = saved.uploadAttempted)
+                checkpointFormat = saved.formatVersion; selectedSample = points.lastIndex
                 recordingId = saved.recordingId; revision = saved.revision; savedRevision = saved.revision
                 savedCount = points.size; uploadAttempted = saved.uploadAttempted; submitted = saved.submitted
-                reviewing = true
-                status = if (submitted) "Saved submission receipt recovered. The server copy remains available."
-                    else "Saved trace recovered and paused. It is not a live position fix."
-            } else status = "Create a recording, then start tracking and align its local direction."
+                cameraMode = saved.samples.firstOrNull()?.marker != "START"
+                val emptyCamera = cameraMode && points.size == 1 && !uploadAttempted && !submitted
+                reviewing = !emptyCamera
+                status = if (emptyCamera) "Open the camera and align Forward to begin." else "Route and ${saved.places.size} independent places recovered for review."
+            } else status = "Choose a capture source and create a recording. Your path draws here as you walk."
             loaded = true
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { loadError = true; status = "Saved trace could not be read. It has not been overwritten. Retry recovery or explicitly discard the local copy." }
+        catch (_: Exception) { loadError = true; status = "Saved route could not be read. Retry recovery; the original file has not been overwritten." }
     }
-    val pause by rememberUpdatedState(newValue = {
-        if (recordingId != null && !submitted) {
-            reviewing = true; persist()
-            status = "Recording paused. Return to the last recorded position before resuming."
-        }
-    })
+    fun interrupt(message: String) {
+        if (recordingId == null || submitted) return
+        running = false
+        if (busy) { persist(); return }
+        if (cameraMode && points.size <= 1 && !uploadAttempted && !saveError) {
+            reviewing = false; cameraEpoch++; status = "Camera setup interrupted before movement. Open the camera again."
+        } else { reviewing = true; status = message }
+        persist()
+    }
+    val pause by rememberUpdatedState(newValue = { interrupt("Recording paused. Review this segment; camera frames cannot bridge interruptions.") })
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) pause() }
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
-    fun back() { if (recordingId != null || busy || loadError) leave = true else onBack() }
+    fun back() {
+        if (busy) return
+        if (recordingId != null || loadError) { reviewing = true; leave = true } else onBack()
+    }
     BackHandler { back() }
-    if (leave) AlertDialog(onDismissRequest = { leave = false }, title = { Text("Save and leave?") },
-        text = { Text("A local checkpoint is saved before leaving. Remote upload is separate. If recovery failed, leaving preserves the existing file without overwriting it.") },
-        confirmButton = { TextButton(enabled = !busy, onClick = {
+    if (submissionFeedback) AlertDialog(onDismissRequest = { if (!busy) submissionFeedback = false },
+        title = { Text(if (busy) "Submitting route and places" else if (submitted) "Submission saved on server" else "Submission needs attention") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text(status)
+            Text("${points.size} route points · ${places?.places?.size ?: 0} places",style = MaterialTheme.typography.labelSmall)
+        } },confirmButton = { TextButton(enabled = !busy,onClick = { submissionFeedback = false }) { Text("Close") } })
+    if (leave) AlertDialog(onDismissRequest = { leave = false },title = { Text("Save and leave?") },
+        text = { Text("Route geometry and independent places are checkpointed locally. Upload and import are separate steps.") },
+        confirmButton = { TextButton(enabled = !busy,onClick = {
             busy = true
             scope.launch {
                 try { if (recordingId != null) persist()?.await(); leave = false; onBack() }
                 catch (e: CancellationException) { throw e }
-                catch (_: Exception) { status = "Could not save the latest trace. Stay here and retry saving." }
+                catch (_: Exception) { status = "Could not save the latest route and places. Stay here and retry saving." }
                 finally { busy = false }
             }
-        }) { Text("Save and leave") } }, dismissButton = { TextButton(onClick = { leave = false }) { Text("Stay") } })
-    if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("Remove local recording copy?") },
-        text = { Text("This removes only this account's saved trace for this floor. Any server recording remains unchanged. Unuploaded movement cannot be recovered after removal.") },
-        confirmButton = { TextButton(enabled = !busy, onClick = {
+        }) { Text("Save and leave") } },dismissButton = { TextButton(onClick = { leave = false }) { Text("Stay") } })
+    if (discard) AlertDialog(onDismissRequest = { discard = false },title = { Text("Remove local recording?") },
+        text = { Text("This deletes active local geometry and place edits. Archived submissions and server data are unchanged. This cannot be undone.") },
+        confirmButton = { TextButton(enabled = !busy,onClick = {
             busy = true
             scope.launch {
                 try {
                     store.deleteLocalCopy().await()
-                    trace = null; points = emptyList(); recordingId = null; revision = 0; savedRevision = -1; savedCount = 0
-                    submitted = false; uploadAttempted = false; reviewing = false; saveError = false; loadError = false; loaded = true
-                    discard = false; status = "Local copy removed. Server data was not deleted."
+                    trace = null; points = emptyList(); places = null; checkpointFormat = 1; selectedSample = 0
+                    recordingId = null; revision = 0; savedRevision = -1; savedCount = 0
+                    submitted = false; uploadAttempted = false; reviewing = false; saveError = false; loadError = false; loaded = true; cameraEpoch++
+                    discard = false; status = "Active local copy removed. Choose a source for the next route."
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { status = "Could not remove the local copy." }
                 finally { busy = false }
             }
-        }) { Text("Remove local copy") } }, dismissButton = { TextButton(onClick = { discard = false }) { Text("Cancel") } })
-    if (resume) AlertDialog(onDismissRequest = { resume = false }, title = { Text("Resume from the saved endpoint?") },
-        text = { Text("Stand at the last recorded physical position. Align the phone to the same original local map direction when restarting tracking. A saved trace cannot detect where you are now.") },
-        confirmButton = { TextButton(onClick = { reviewing = false; resume = false; status = "Restart tracking and align the original local direction." }) { Text("I am at the endpoint") } },
+        }) { Text("Remove local copy") } },dismissButton = { TextButton(onClick = { discard = false }) { Text("Cancel") } })
+    if (resume) AlertDialog(onDismissRequest = { resume = false },title = { Text("Resume at the saved endpoint?") },
+        text = { Text("Stand at the last recorded position and align the original direction. A saved route does not locate you automatically.") },
+        confirmButton = { TextButton(onClick = { reviewing = false; resume = false; status = "Restart sensors and align the original direction." }) { Text("I am at the endpoint") } },
         dismissButton = { TextButton(onClick = { resume = false }) { Text("Cancel") } })
-
-    Scaffold(topBar = { TopAppBar(title = { Text("Walk to map · $floorKey") }, navigationIcon = { TextButton(onClick = { back() }) { Text("Back") } }) },
-        bottomBar = {
-            Surface(tonalElevation = 4.dp,shape = RoundedCornerShape(topStart = 24.dp,topEnd = 24.dp)) {
-                Column(Modifier.fillMaxWidth().navigationBarsPadding().heightIn(max = 400.dp).verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(status)
-                    Text("${(points.size-1).coerceAtLeast(0)} measured step events · %.1f m estimated".format(trace?.distanceM ?: 0.0))
-                    if (recordingId != null) Text("Local checkpoint: $savedCount / ${points.size} samples" + if (savedRevision < revision) " · saving" else " · saved",style = MaterialTheme.typography.labelSmall)
-                    if (!loaded && !loadError) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (loadError) TextButton(onClick = { reload++ }) { Text("Retry recovery") }
-                    if (saveError) Button(enabled = !busy,onClick = { persist() }) { Text("Retry local save") }
-                    if (recordingId == null && loaded) Button(enabled = !busy,onClick = {
+    Scaffold(topBar = { TopAppBar(title = { Text("Record route · $floorKey") },navigationIcon = { TextButton(enabled = !busy,onClick = { back() }) { Text("Back") } }) },bottomBar = {
+        Surface(tonalElevation = 2.dp,shape = RoundedCornerShape(topStart = 24.dp,topEnd = 24.dp)) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().heightIn(max = 400.dp).verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(status,style = MaterialTheme.typography.bodyMedium)
+                Text("%.1f m · %d independent places".format(trace?.distanceM ?: 0.0,places?.places?.size ?: 0),style = MaterialTheme.typography.titleMedium)
+                if (recordingId != null) Text("Checkpoint: $savedCount / ${points.size} route samples" + if (savedRevision < revision) " · saving route and places" else " · saved",style = MaterialTheme.typography.labelSmall)
+                if (!loaded && !loadError) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (loadError) TextButton(onClick = { reload++ }) { Text("Retry recovery") }
+                if (saveError) Button(enabled = !busy,onClick = { persist() }) { Text("Retry local save") }
+                if (recordingId == null && loaded) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = cameraMode,enabled = !busy,onClick = { cameraMode = true },label = { Text("Camera") })
+                        FilterChip(selected = !cameraMode,enabled = !busy,onClick = { cameraMode = false },label = { Text("Sensors") })
+                    }
+                    Button(enabled = !busy,onClick = {
                         busy = true
                         scope.launch {
+                            var created = false
                             try {
-                                val created = source.startRecording(buildingId,floorKey,startAnchorKey)
-                                recordingId = created.id
-                                trace = WalkingTrace(SystemClock.elapsedRealtime()); points = trace!!.snapshot()
+                                val row = source.startRecording(buildingId,floorKey,startAnchorKey)
+                                recordingId = row.id; created = true
+                                val initial = WalkingSample(0.0,0.0,SystemClock.elapsedRealtime(),0.0,if (cameraMode) "CAMERA_START" else "START")
+                                trace = WalkingTrace.restore(listOf(initial)); points = trace!!.snapshot()
+                                places = RoutePlaceEdits.restore(points); checkpointFormat = 1
                                 persist()?.await()
-                                status = "Start tracking. Forward defines this recording's local map-up direction."
+                                status = if (cameraMode) "Open the camera, wait for tracking, then align Forward and start capture." else "Start sensors and align Forward before walking."
                             } catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { status = "Could not create or checkpoint recording. Check sign-in, connectivity and storage." }
-                            finally { busy = false }
+                            catch (_: Exception) {
+                                if (created) { saveError = true; reviewing = true; status = "Recording created but checkpoint failed. Retry local save instead of creating another." }
+                                else status = "Recording creation failed. Check session, building permissions and connection."
+                            } finally { busy = false }
                         }
-                    }) { Text("Create walking recording") }
-                    if (recordingId != null && !submitted) {
-                        if (!reviewing && !uploadAttempted) {
-                            NavigationMotionControls(enabled = loaded && !busy && !leave && !discard && !resume && !saveError,
-                                onStep = { length,heading ->
-                                    if (!busy && !reviewing && !saveError && !leave && !discard && !resume &&
-                                        trace?.step(length,heading,maxOf(SystemClock.elapsedRealtime(),points.last().timeMs+1)) == true) {
-                                        points = trace!!.snapshot(); persist()
-                                    }
-                                },onRunningChanged = { running = it })
-                            OutlinedTextField(markerName,{ markerName = it.take(120) },label = { Text("Place or junction name") },enabled = !busy && !saveError,modifier = Modifier.fillMaxWidth())
-                            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf("ROOM","ENTRANCE","JUNCTION","TURN","STAIRS","ELEVATOR").forEach { type ->
-                                    FilterChip(selected = markerType == type,onClick = { markerType = type },label = { Text(type) })
-                                }
-                            }
-                            OutlinedButton(enabled = !busy && !saveError && markerName.isNotBlank(),onClick = {
-                                if (trace?.mark(markerType,markerName) == true) { points = trace!!.snapshot(); markerName = ""; persist() }
-                            }) { Text("Mark current place") }
-                            Button(enabled = !busy && points.size > 1,onClick = { reviewing = true; persist() }) { Text("Stop and review trace") }
-                        } else {
-                            Text("Review the relative trace. It still requires map alignment and explicit joins before publication.")
-                            if (!uploadAttempted) OutlinedButton(enabled = !busy && !saveError,onClick = { resume = true }) { Text("Resume at saved endpoint") }
-                            Button(enabled = !busy && !saveError && points.size > 1,onClick = {
-                                busy = true; uploadAttempted = true
-                                val id = requireNotNull(recordingId); val snapshot = points.toList()
-                                scope.launch {
-                                    try {
-                                        persist()?.await()
-                                        snapshot.mapIndexed { index,p -> PathRecordingPoint(id,index,p.x.toFloat(),p.y.toFloat(),p.timeMs,p.headingDeg.toFloat(),p.marker) }
-                                            .chunked(100).forEach { batch -> client.from("path_recording_points").upsert(batch) { onConflict = "recording_id,seq" } }
-                                        source.submitRecording(id)
-                                        submitted = true; persist()?.await()
-                                        status = "Submitted and checkpointed. Import and review it in the draft workspace."
-                                    } catch (e: CancellationException) { throw e }
-                                    catch (_: Exception) { status = if (submitted) "Server submission succeeded; retry local save for its receipt." else "Upload incomplete. Saved geometry is frozen; retry sends the same point keys." }
-                                    finally { busy = false }
-                                }
-                            }) { Text(if (busy) "Saving / uploading..." else if (uploadAttempted) "Retry submission" else "Submit recording") }
-                        }
-                    }
-                    if (submitted) TextButton(onClick = { back() }) { Text("Done") }
-                    if (recordingId != null || loadError) TextButton(enabled = !busy,onClick = { reviewing = true; discard = true }) { Text("Remove local copy / start another") }
+                    },modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Creating…" else "Create recording") }
                 }
+                if (recordingId != null && !submitted) {
+                    if (!reviewing && !uploadAttempted) {
+                        val recordMotion: (Double,Double) -> Unit = { length,heading ->
+                            if (!busy && !reviewing && !saveError && !leave && !discard && !resume && trace?.step(length,heading,maxOf(SystemClock.elapsedRealtime(),points.last().timeMs+1)) == true) {
+                                points = trace!!.snapshot(); places = RoutePlaceEdits.restore(points,places?.places.orEmpty()); persist()
+                                if (points.size >= 10000) { reviewing = true; selectedSample = points.lastIndex; status = "Sample limit reached. Review this segment." }
+                            }
+                        }
+                        val active = loaded && !busy && !leave && !discard && !resume && !saveError
+                        if (cameraMode) key(cameraEpoch) { CameraMappingControls(active,recordMotion,onInterrupted = { interrupt(it) },onRunningChanged = { running = it }) }
+                        else NavigationMotionControls(enabled = active,onStep = recordMotion,onRunningChanged = { running = it })
+                        OutlinedTextField(markerName,{ markerName = it.take(120) },label = { Text("Route landmark name") },enabled = !busy && !saveError,modifier = Modifier.fillMaxWidth())
+                        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("ROOM","ENTRANCE","JUNCTION","TURN","STAIRS","ELEVATOR").forEach { type -> FilterChip(selected = markerType == type,onClick = { markerType = type },label = { Text(type) }) }
+                        }
+                        OutlinedButton(enabled = !busy && !saveError && markerName.isNotBlank() && (!cameraMode || running),onClick = {
+                            if (trace?.mark(markerType,markerName) == true) { points = trace!!.snapshot(); places = RoutePlaceEdits.restore(points,places?.places.orEmpty()); markerName = ""; persist() }
+                        }) { Text("Mark route landmark") }
+                        Text("Stop to review and add independent rooms or shops at recorded points.",style = MaterialTheme.typography.bodySmall)
+                        Button(enabled = !busy && points.size > 1,onClick = { reviewing = true; selectedSample = points.lastIndex; persist() },modifier = Modifier.fillMaxWidth()) { Text("Stop and review places") }
+                    } else {
+                        Text("Review the route and its places. Import and map review remain required before publication.",style = MaterialTheme.typography.bodyMedium)
+                        val currentPlaces = places
+                        if (currentPlaces != null) {
+                            Text("Selected route point ${(selectedSample.coerceIn(0,points.lastIndex) + 1)} / ${points.size} · tap the path to select",style = MaterialTheme.typography.labelLarge)
+                            if (points.size > 1) Slider(value = selectedSample.coerceIn(0,points.lastIndex).toFloat(),onValueChange = { selectedSample = it.roundToInt().coerceIn(0,points.lastIndex) },valueRange = 0f..points.lastIndex.toFloat(),enabled = !busy && !uploadAttempted && !saveError)
+                            RoutePlaceEditor(currentPlaces,selectedSample.coerceIn(0,points.lastIndex),enabled = !busy && !saveError && !uploadAttempted,onChange = { updated ->
+                                if (!busy && !saveError && !uploadAttempted) { places = updated; checkpointFormat = 2; persist(); status = "Place changes queued for local checkpointing." }
+                            })
+                        }
+                        if (!uploadAttempted && cameraMode && points.size == 1 && !saveError) OutlinedButton(enabled = !busy,onClick = { reviewing = false; cameraEpoch++ }) { Text("Retry camera setup") }
+                        if (cameraMode && points.size > 1) Text("A new camera frame will not be joined automatically.",style = MaterialTheme.typography.bodySmall)
+                        if (!uploadAttempted && !cameraMode) OutlinedButton(enabled = !busy && !saveError,onClick = { resume = true }) { Text("Resume sensors at endpoint") }
+                        Text("Submission includes all independent places and requires backend migrations 0011–0014. Support is checked before a new upload is frozen.",style = MaterialTheme.typography.bodySmall)
+                        if (points.size <= 1) Text("Walk a route before submitting; a starting point is not a path.",style = MaterialTheme.typography.bodySmall)
+                        Button(enabled = !busy && !saveError && points.size > 1,onClick = {
+                            busy = true; status = "Checking server support before uploading…"; submissionFeedback = true
+                            scope.launch {
+                                try {
+                                    submitter.requireBackend()
+                                    uploadAttempted = true; places = places?.freeze()
+                                    status = "Saving the frozen route and places on this device…"
+                                    val receipt = requireNotNull(persist())
+                                    val frozen = currentSnapshot()
+                                    receipt.await()
+                                    status = "Uploading frozen route and places…"
+                                    submitter.uploadFrozenRecording(frozen)
+                                    submitted = true; status = "Server accepted the route and places. Saving the receipt…"; persist()?.await()
+                                    status = "Route and places submitted. Return to the studio, load this floor and import the recording. Publication still requires draft review."
+                                } catch (e: CancellationException) { throw e }
+                                catch (e: Exception) {
+                                    val details = generateSequence<Throwable>(e) { it.cause }.take(8).joinToString(" ") { it.message.orEmpty() }.lowercase()
+                                    status = when {
+                                        submitted -> "Server submission succeeded. Retry local save for its receipt."
+                                        "pgrst202" in details || "42883" in details -> "Required server function is missing. Apply and verify backend migrations 0011–0014, then retry. No legacy upload was attempted. Your local route and places are retained."
+                                        "42501" in details || "permission denied" in details || "row-level security" in details -> "Server denied submission. Check the recording owner's sign-in and building permissions. Local route and places are retained."
+                                        "401" in details || "jwt expired" in details -> "Sign-in expired or was rejected. Sign in again to the same account, then retry this saved recording."
+                                        !uploadAttempted -> "Upload not started. Check connection, sign-in and backend migrations 0011–0014. Place edits remain editable."
+                                        else -> "Submission incomplete or unconfirmed. Route and places remain frozen locally; retry reconciles server state without dropping markers."
+                                    }
+                                } finally { busy = false }
+                            }
+                        },modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Checking / submitting…" else if (uploadAttempted) "Retry route and place submission" else "Submit route and places") }
+                    }
+                }
+                if (submitted) Button(onClick = { back() },modifier = Modifier.fillMaxWidth()) { Text("Return to studio") }
+                if (recordingId != null || loadError) TextButton(enabled = !busy,onClick = { reviewing = true; discard = true }) { Text("Remove active local copy") }
             }
-        }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
-            Text("Relative estimate · assumed 0.70 m stride · not ARCore-aligned",style = MaterialTheme.typography.labelSmall)
-            Text(if (running && !reviewing) "Tracking started; samples require direction alignment." else "Tracking paused or awaiting alignment.",style = MaterialTheme.typography.labelSmall)
-            WalkingTracePreview(points,Modifier.fillMaxWidth().weight(1f))
+        }
+    }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(when { submitted -> "Submitted route"; reviewing -> "Route and place review"; running -> "Recording movement"; recordingId != null -> "Ready for capture setup"; else -> "Live route preview" },style = MaterialTheme.typography.titleSmall)
+            Text(if (cameraMode) "Relative camera trace · not a reconstructed floor plan" else "Sensor estimate · assumed 0.70 m stride",style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
+            WalkingTracePreview(points,places?.places.orEmpty(),if (reviewing) selectedSample else null,Modifier.fillMaxWidth().weight(1f),onSelect = { if (reviewing && !busy) selectedSample = it })
         }
     }
 }
 
 @Composable
-private fun WalkingTracePreview(points: List<WalkingSample>, modifier: Modifier = Modifier) {
-    var zoom by remember { mutableFloatStateOf(1f) }; var pan by remember { mutableStateOf(Offset.Zero) }
-    Canvas(modifier.pointerInput(Unit) { detectTransformGestures { _,delta,factor,_ -> zoom = (zoom*factor).coerceIn(0.5f,8f); pan += delta } }) {
-        drawRect(Color(0xFFF3F6FA))
-        if (points.isEmpty() || size.minDimension <= 0) return@Canvas
-        val minX = points.minOf { it.x }; val maxX = points.maxOf { it.x }
-        val minY = points.minOf { it.y }; val maxY = points.maxOf { it.y }
-        val scale = min(size.width/(maxX-minX+6).toFloat(),size.height/(maxY-minY+6).toFloat())*zoom
-        fun position(p: WalkingSample) = Offset(size.width/2+pan.x+(p.x-(minX+maxX)/2).toFloat()*scale,size.height/2+pan.y+(p.y-(minY+maxY)/2).toFloat()*scale)
-        points.zipWithNext().forEach { (a,b) -> drawLine(Color(0xFF2563EB),position(a),position(b),5.dp.toPx(),StrokeCap.Round) }
-        points.filter { it.marker != null }.forEach { drawCircle(Color(0xFFDC2626),5.dp.toPx(),position(it)) }
-        drawCircle(Color.White,10.dp.toPx(),position(points.last())); drawCircle(Color(0xFF2563EB),7.dp.toPx(),position(points.last()))
+private fun WalkingTracePreview(points: List<WalkingSample>,places: List<RecordedRoutePlace>,selectedSample: Int?,modifier: Modifier = Modifier,onSelect: (Int) -> Unit) {
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+    var follow by remember { mutableStateOf(true) }
+    var fit by remember { mutableStateOf(false) }
+    val background = MaterialTheme.colorScheme.surface
+    val grid = MaterialTheme.colorScheme.outlineVariant
+    val route = MaterialTheme.colorScheme.primary
+    val startColor = MaterialTheme.colorScheme.tertiary
+    val markerColor = MaterialTheme.colorScheme.error
+    val select by rememberUpdatedState(onSelect)
+    fun projection(width: Float,height: Float,baseScale: Float): Pair<Float,(WalkingSample) -> Offset> {
+        val minX = points.minOfOrNull { it.x } ?: 0.0; val maxX = points.maxOfOrNull { it.x } ?: 0.0
+        val minY = points.minOfOrNull { it.y } ?: 0.0; val maxY = points.maxOfOrNull { it.y } ?: 0.0
+        val scale = (if (fit) min(width/(maxX-minX+6).toFloat(),height/(maxY-minY+6).toFloat()) else baseScale)*zoom
+        val cx = if (follow) points.lastOrNull()?.x ?: 0.0 else if (fit) (minX+maxX)/2 else 0.0
+        val cy = if (follow) points.lastOrNull()?.y ?: 0.0 else if (fit) (minY+maxY)/2 else 0.0
+        val offset = if (follow) Offset.Zero else pan
+        return scale to { p -> Offset(width/2+offset.x+((p.x-cx)*scale).toFloat(),height/2+offset.y+((p.y-cy)*scale).toFloat()) }
+    }
+    Box(modifier) {
+        Canvas(Modifier.fillMaxSize().pointerInput(Unit) { detectTransformGestures { _,delta,factor,_ -> follow = false; zoom = (zoom*factor).coerceIn(0.25f,8f); pan += delta } }
+            .pointerInput(points,zoom,pan,follow,fit,selectedSample != null) {
+                detectTapGestures { tap ->
+                    if (selectedSample != null && points.isNotEmpty() && size.width > 0 && size.height > 0) {
+                        val (_,position) = projection(size.width.toFloat(),size.height.toFloat(),24.dp.toPx())
+                        val index = points.indices.minByOrNull { (position(points[it])-tap).getDistanceSquared() }
+                        if (index != null && (position(points[index])-tap).getDistance() <= 24.dp.toPx()) select(index)
+                    }
+                }
+            }) {
+            drawRect(background)
+            if (size.minDimension <= 0) return@Canvas
+            val (scale,position) = projection(size.width,size.height,24.dp.toPx())
+            val spacing = ((if (scale < 12.dp.toPx()) 5 else 1)*scale)
+            val origin = position(WalkingSample(0.0,0.0,0L,0.0,null))
+            var gx = ((origin.x%spacing)+spacing)%spacing
+            while (gx < size.width) { drawLine(grid,Offset(gx,0f),Offset(gx,size.height),1f); gx += spacing }
+            var gy = ((origin.y%spacing)+spacing)%spacing
+            while (gy < size.height) { drawLine(grid,Offset(0f,gy),Offset(size.width,gy),1f); gy += spacing }
+            points.zipWithNext().forEach { (a,b) -> drawLine(route,position(a),position(b),4.dp.toPx(),StrokeCap.Round) }
+            points.firstOrNull()?.let { drawCircle(startColor,7.dp.toPx(),position(it)) }
+            points.drop(1).filter { it.marker != null }.forEach { drawCircle(markerColor,4.dp.toPx(),position(it)) }
+            places.forEach { place -> points.getOrNull(place.sampleIndex)?.let { drawCircle(markerColor,6.dp.toPx(),position(it)) } }
+            selectedSample?.let { points.getOrNull(it) }?.let { drawCircle(startColor.copy(alpha = 0.3f),14.dp.toPx(),position(it)); drawCircle(startColor,5.dp.toPx(),position(it)) }
+            points.lastOrNull()?.let { drawCircle(route.copy(alpha = 0.15f),16.dp.toPx(),position(it)); drawCircle(background,10.dp.toPx(),position(it)); drawCircle(route,7.dp.toPx(),position(it)) }
+        }
+        Surface(Modifier.align(Alignment.TopStart).padding(8.dp),shape = MaterialTheme.shapes.small,tonalElevation = 2.dp) {
+            Text(if (points.size <= 1) "Start capture, then walk to draw your path" else if (selectedSample != null) "Tap the path · selected point ${selectedSample+1}" else "${places.size} places · stop to review",Modifier.padding(8.dp),style = MaterialTheme.typography.labelSmall)
+        }
+        Row(Modifier.align(Alignment.BottomEnd).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilledTonalButton(onClick = { follow = false; fit = true; zoom = 1f; pan = Offset.Zero }) { Text("Fit route") }
+            FilledTonalButton(onClick = { follow = true; fit = false; zoom = 1f; pan = Offset.Zero }) { Text(if (follow) "Following" else "Recenter") }
+        }
     }
 }
