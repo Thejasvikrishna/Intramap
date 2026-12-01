@@ -163,7 +163,7 @@ fun AdminMappingScreen(onBack: () -> Unit) {
                     if (recordings.isEmpty()) Text("No submitted recordings waiting on this floor. Stop and submit your recording before returning here.")
                     val draftForPanel = version
                     if (independentSource != null && draftForPanel != null) {
-                        IndependentImportPanel(independentSource,draftForPanel.id,floorKey.trim(),floorName,floorNumber.toIntOrNull(),recordings.map { it.id },!busy)
+                        IndependentImportPanel(independentSource,draftForPanel.id,floorKey.trim(),floorName,floorNumber.toIntOrNull(),recordings.filter { it.startAnchorKey == null }.map { it.id },!busy)
                     }
                 }
             }
