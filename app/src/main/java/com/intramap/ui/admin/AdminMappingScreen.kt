@@ -1,5 +1,6 @@
 package com.intramap.ui.admin
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -7,6 +8,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.intramap.data.model.*
@@ -48,6 +50,8 @@ fun AdminMappingScreen(onBack: () -> Unit) {
     var reviewing by remember { mutableStateOf(false) }
     var managingPlaces by remember { mutableStateOf(false) }
     var refreshToken by remember { mutableIntStateOf(0) }
+    var buildingSetupOpen by rememberSaveable { mutableStateOf(true) }
+    var floorSetupOpen by rememberSaveable { mutableStateOf(true) }
     fun perform(block: suspend () -> Unit) {
         if (busy) return
         busy = true
@@ -113,19 +117,21 @@ fun AdminMappingScreen(onBack: () -> Unit) {
             Text(status)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             OutlinedButton(enabled = !busy,onClick = { refreshToken++ }) { Text("Refresh workspace / retry connection") }
-            Text("Editable buildings · owned or shared",style = MaterialTheme.typography.titleMedium)
-            buildings.forEach { item -> OutlinedButton(enabled = !busy,onClick = { open(item) },modifier = Modifier.fillMaxWidth()) { Text(item.name) } }
-            OutlinedTextField(name,{ name = it },label = { Text("New building name") },enabled = !busy,modifier = Modifier.fillMaxWidth())
-            Text("Building ID is assigned automatically.",style = MaterialTheme.typography.bodySmall)
-            Button(enabled = !busy && name.isNotBlank(),onClick = { perform {
-                clearSelection()
-                val current = workspace.editableBuildings()
-                val created = current.firstOrNull { it.buildingKey == key } ?: requireNotNull(writer).createBuilding(key,name.trim(),"")
-                building = created; buildings = workspace.editableBuildings(); version = workspace.draft(created.id)
-                floors = workspace.floors(requireNotNull(version).id)
-                key = UUID.randomUUID().toString(); name = ""
-                status = "Building ready. Record, submit and import a route to create a floor."
-            } }) { Text("Create building") }
+            CollapsibleSection("Building setup",buildingSetupOpen,{ buildingSetupOpen = it }) {
+                Text("Editable buildings · owned or shared",style = MaterialTheme.typography.titleMedium)
+                buildings.forEach { item -> OutlinedButton(enabled = !busy,onClick = { open(item) },modifier = Modifier.fillMaxWidth()) { Text(item.name) } }
+                OutlinedTextField(name,{ name = it },label = { Text("New building name") },enabled = !busy,modifier = Modifier.fillMaxWidth())
+                Text("Building ID is assigned automatically.",style = MaterialTheme.typography.bodySmall)
+                Button(enabled = !busy && name.isNotBlank(),onClick = { perform {
+                    clearSelection()
+                    val current = workspace.editableBuildings()
+                    val created = current.firstOrNull { it.buildingKey == key } ?: requireNotNull(writer).createBuilding(key,name.trim(),"")
+                    building = created; buildings = workspace.editableBuildings(); version = workspace.draft(created.id)
+                    floors = workspace.floors(requireNotNull(version).id)
+                    key = UUID.randomUUID().toString(); name = ""
+                    status = "Building ready. Record, submit and import a route to create a floor."
+                } }) { Text("Create building") }
+            }
             if (version != null) {
                 HorizontalDivider()
                 Text("${building?.name} · draft ${version?.versionNo}",style = MaterialTheme.typography.titleMedium)
@@ -134,12 +140,14 @@ fun AdminMappingScreen(onBack: () -> Unit) {
                 OutlinedButton(enabled = !busy && floors.isNotEmpty(),onClick = { managingPlaces = true }) { Text("Manage rooms and shops") }
                 OutlinedButton(enabled = !busy,onClick = { reviewing = true }) { Text("Open draft review / publication checklist") }
                 floors.forEach { floor -> TextButton(enabled = !busy,onClick = { floorKey = floor.floorKey; floorName = floor.name; floorNumber = floor.floorNumber.toString(); loadedFloor = null; start = null; facing = null; end = null }) { Text(floor.name) } }
-                OutlinedTextField(floorKey,{ floorKey = it; loadedFloor = null; start = null; facing = null; end = null },label = { Text("Floor ID") },enabled = !busy,modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(floorName,{ floorName = it },label = { Text("Floor name") },enabled = !busy,modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(floorNumber,{ floorNumber = it },label = { Text("Floor number") },enabled = !busy,modifier = Modifier.fillMaxWidth())
-                Text("Floor geometry is created from imported walking traces, not by entering these labels.")
-                OutlinedButton(enabled = !busy && floorKey.isNotBlank(),onClick = { perform { refreshFloor(); status = "Floor refreshed from server." } }) { Text("Load / refresh floor") }
-                Button(enabled = !busy && floorKey.isNotBlank() && floorName.isNotBlank() && floorNumber.toIntOrNull() != null,onClick = { recordingAnchor = null; recording = true }) { Text("Walk and record a route") }
+                CollapsibleSection("Floor setup",floorSetupOpen,{ floorSetupOpen = it }) {
+                    OutlinedTextField(floorKey,{ floorKey = it; loadedFloor = null; start = null; facing = null; end = null },label = { Text("Floor ID") },enabled = !busy,modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(floorName,{ floorName = it },label = { Text("Floor name") },enabled = !busy,modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(floorNumber,{ floorNumber = it },label = { Text("Floor number") },enabled = !busy,modifier = Modifier.fillMaxWidth())
+                    Text("Floor geometry is created from imported walking traces, not by entering these labels.")
+                    OutlinedButton(enabled = !busy && floorKey.isNotBlank(),onClick = { perform { refreshFloor(); status = "Floor refreshed from server." } }) { Text("Load / refresh floor") }
+                    Button(enabled = !busy && floorKey.isNotBlank() && floorName.isNotBlank() && floorNumber.toIntOrNull() != null,onClick = { recordingAnchor = null; recording = true }) { Text("Walk and record a route") }
+                }
                 if (loadedFloor == floorKey.trim()) {
                     if (nodes.isNotEmpty()) {
                         Text("Select the physical start and facing landmarks before importing a joining route. Proximity alone never joins paths.")
@@ -167,6 +175,19 @@ fun AdminMappingScreen(onBack: () -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleSection(title: String,expanded: Boolean,setExpanded: (Boolean) -> Unit,content: @Composable ColumnScope.() -> Unit) {
+    Surface(tonalElevation = 1.dp,shape = MaterialTheme.shapes.medium) {
+        Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(title,style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = { setExpanded(!expanded) }) { Text(if (expanded) "Hide" else "Show") }
+            }
+            AnimatedVisibility(visible = expanded) { Column(verticalArrangement = Arrangement.spacedBy(8.dp),content = content) }
         }
     }
 }
