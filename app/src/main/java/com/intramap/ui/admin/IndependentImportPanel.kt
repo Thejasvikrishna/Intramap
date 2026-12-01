@@ -6,6 +6,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.intramap.data.supabase.IndependentRouteSource
 import com.intramap.data.supabase.IndependentRouteSnapshot
@@ -55,10 +56,12 @@ private fun IndependentRoutePreview(route: IndependentRouteSnapshot) {
     val marks = remember(route) { route.places.map { it.sampleSeq }.toSet() }
     val lineColor = MaterialTheme.colorScheme.primary
     val markColor = MaterialTheme.colorScheme.tertiary
+    val startColor = Color(0xFF4CAF50)
+    val endColor = Color(0xFFFF9800)
     Surface(tonalElevation = 2.dp, shape = MaterialTheme.shapes.medium) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("${route.recordingId.take(8)} · ${points.size} points")
-            Text("Unpositioned — not on the floor map")
+            Text("Staged snapshot · unpositioned, not on the floor map")
             if (points.size >= 2) Canvas(Modifier.fillMaxWidth().height(160.dp)) {
                 val pad = 12.dp.toPx()
                 if (size.width <= 2 * pad || size.height <= 2 * pad) return@Canvas
@@ -68,7 +71,10 @@ private fun IndependentRoutePreview(route: IndependentRouteSnapshot) {
                 fun position(x: Double, y: Double) = Offset((size.width / 2 + (x - (left + right) / 2) * scale).toFloat(), (size.height / 2 + (y - (top + bottom) / 2) * scale).toFloat())
                 points.zipWithNext().forEach { (a, b) -> drawLine(lineColor, position(a.x, a.y), position(b.x, b.y), strokeWidth = 3.dp.toPx()) }
                 points.filter { it.seq in marks }.forEach { drawCircle(markColor, 5.dp.toPx(), position(it.x, it.y)) }
+                points.first().let { drawCircle(startColor, 7.dp.toPx(), position(it.x, it.y)) }
+                points.last().let { drawCircle(endColor, 7.dp.toPx(), position(it.x, it.y)) }
             }
+            Text("Green: start · Orange: end · Other dots: named places", style = MaterialTheme.typography.bodySmall)
             route.places.sortedBy { it.sampleSeq }.forEach { Text("${it.name} · Point ${it.sampleSeq + 1}") }
         }
     }
