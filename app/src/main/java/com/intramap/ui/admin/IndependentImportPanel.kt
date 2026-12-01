@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -20,13 +21,15 @@ internal fun IndependentImportPanel(source: IndependentRouteSource, draftId: Str
         var routes by remember { mutableStateOf(emptyList<IndependentRouteSnapshot>()) }
         var busy by remember { mutableStateOf(true) }
         var error by remember { mutableStateOf<String?>(null) }
+        var pendingDelete by remember { mutableStateOf<String?>(null) }
+        var removed by remember { mutableStateOf(emptySet<String>()) }
         suspend fun refresh() { routes = source.list(draftId, floorKey) }
         suspend fun runRequest(block: suspend () -> Unit) {
             busy = true
             error = null
             try { block() }
             catch (e: CancellationException) { throw e }
-            catch (_: Exception) { error = "Could not confirm the staged routes. Reload before retrying. No routes were joined." }
+            catch (_: Exception) { error = "The request could not be confirmed. Reload before retrying. No routes were joined." }
             finally { busy = false }
         }
         LaunchedEffect(Unit) { runRequest { refresh() } }
@@ -39,12 +42,30 @@ internal fun IndependentImportPanel(source: IndependentRouteSource, draftId: Str
             scope.launch { runRequest { refresh() } }
         }) { Text("Reload independent routes") }
         val staged = routes.map { it.recordingId }.toSet()
-        for (id in unanchoredRecordingIds.distinct().filterNot { it in staged }) {
-            OutlinedButton(enabled = enabled && !busy && floorName.trim().length in 1..120 && floorNumber != null, onClick = {
-                val number = floorNumber ?: return@OutlinedButton
-                busy = true
-                scope.launch { runRequest { source.stage(id, draftId, floorName, number); refresh() } }
-            }, modifier = Modifier.fillMaxWidth()) { Text("Import independently · ${id.take(8)}") }
+        for (id in unanchoredRecordingIds.distinct().filterNot { it in staged || it in removed }) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(enabled = enabled && !busy && floorName.trim().length in 1..120 && floorNumber != null, onClick = {
+                    val number = floorNumber ?: return@OutlinedButton
+                    busy = true
+                    scope.launch { runRequest { source.stage(id, draftId, floorName, number); refresh() } }
+                }, modifier = Modifier.weight(1f)) { Text("Import independently · ${id.take(8)}") }
+                TextButton(enabled = enabled && !busy, onClick = { pendingDelete = id }) { Text("Delete") }
+            }
+        }
+        pendingDelete?.let { id ->
+            AlertDialog(
+                onDismissRequest = { pendingDelete = null },
+                title = { Text("Delete recording ${id.take(8)}?") },
+                text = { Text("This permanently deletes this unimported, unstaged recording and its points. It cannot be undone.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingDelete = null
+                        busy = true
+                        scope.launch { runRequest { source.deleteUnimported(id); removed = removed + id } }
+                    }) { Text("Delete permanently") }
+                },
+                dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } }
+            )
         }
         for (route in routes) IndependentRoutePreview(route)
     }
