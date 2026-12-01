@@ -10,6 +10,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.intramap.data.model.*
+import com.intramap.data.supabase.IndependentRouteSource
 import com.intramap.data.supabase.SupabaseClientFactory
 import com.intramap.data.supabase.SupabaseMappingDataSource
 import com.intramap.data.supabase.WalkingMapWorkspace
@@ -24,6 +25,7 @@ fun AdminMappingScreen(onBack: () -> Unit) {
     val client = SupabaseClientFactory.client
     val workspace = remember(client) { client?.let { WalkingMapWorkspace(it) } }
     val writer = remember(client) { client?.let { SupabaseMappingDataSource(it) } }
+    val independentSource = remember(client) { client?.let { IndependentRouteSource(it) } }
     var buildings by remember { mutableStateOf(emptyList<MappingBuilding>()) }
     var building by remember { mutableStateOf<MappingBuilding?>(null) }
     var version by remember { mutableStateOf<MappingVersion?>(null) }
@@ -159,6 +161,10 @@ fun AdminMappingScreen(onBack: () -> Unit) {
                         refreshFloor(); status = "Route and destinations imported. Review all floors before publishing."
                     } },modifier = Modifier.fillMaxWidth()) { Text("Import route and places ${item.id.take(8)}") } }
                     if (recordings.isEmpty()) Text("No submitted recordings waiting on this floor. Stop and submit your recording before returning here.")
+                    val draftForPanel = version
+                    if (independentSource != null && draftForPanel != null) {
+                        IndependentImportPanel(independentSource,draftForPanel.id,floorKey.trim(),floorName,floorNumber.toIntOrNull(),recordings.map { it.id },!busy)
+                    }
                 }
             }
         }
