@@ -19,11 +19,17 @@ internal fun IndependentImportPanel(source: IndependentRouteSource, draftId: Str
     key(source, draftId, floorKey) {
         val scope = rememberCoroutineScope()
         var routes by remember { mutableStateOf(emptyList<IndependentRouteSnapshot>()) }
+        var importedIds by remember { mutableStateOf(emptyList<String>()) }
         var busy by remember { mutableStateOf(true) }
         var error by remember { mutableStateOf<String?>(null) }
+        var notice by remember { mutableStateOf<String?>(null) }
         var pendingDelete by remember { mutableStateOf<String?>(null) }
+        var pendingReplace by remember { mutableStateOf<String?>(null) }
         var removed by remember { mutableStateOf(emptySet<String>()) }
-        suspend fun refresh() { routes = source.list(draftId, floorKey) }
+        suspend fun refresh() {
+            routes = source.list(draftId, floorKey)
+            importedIds = try { source.importedOnFloor(draftId, floorKey) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        }
         suspend fun runRequest(block: suspend () -> Unit) {
             busy = true
             error = null
@@ -37,11 +43,13 @@ internal fun IndependentImportPanel(source: IndependentRouteSource, draftId: Str
         Text("Preview separately before placement. This does not change the floor map.")
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        notice?.let { Text(it) }
         OutlinedButton(enabled = enabled && !busy, onClick = {
             busy = true
             scope.launch { runRequest { refresh() } }
         }) { Text("Reload independent routes") }
         val staged = routes.map { it.recordingId }.toSet()
+        val oldImported = importedIds.singleOrNull()
         for (id in unanchoredRecordingIds.distinct().filterNot { it in staged || it in removed }) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(enabled = enabled && !busy && floorName.trim().length in 1..120 && floorNumber != null, onClick = {
@@ -50,6 +58,11 @@ internal fun IndependentImportPanel(source: IndependentRouteSource, draftId: Str
                     scope.launch { runRequest { source.stage(id, draftId, floorName, number); refresh() } }
                 }, modifier = Modifier.weight(1f)) { Text("Import independently · ${id.take(8)}") }
                 TextButton(enabled = enabled && !busy, onClick = { pendingDelete = id }) { Text("Delete") }
+            }
+            if (oldImported != null) {
+                OutlinedButton(enabled = enabled && !busy && floorName.trim().length in 1..120 && floorNumber != null, onClick = { pendingReplace = id }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Replace floor route with ${id.take(8)}")
+                }
             }
         }
         pendingDelete?.let { id ->
@@ -65,6 +78,32 @@ internal fun IndependentImportPanel(source: IndependentRouteSource, draftId: Str
                     }) { Text("Delete permanently") }
                 },
                 dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } }
+            )
+        }
+        pendingReplace?.let { newId ->
+            val oldId = oldImported
+            if (oldId == null) { pendingReplace = null } else AlertDialog(
+                onDismissRequest = { pendingReplace = null },
+                title = { Text("Replace this floor's route?") },
+                text = { Text("The current route on this draft floor (recording ${oldId.take(8)}) and its places will be archived, then removed from the draft and replaced by recording ${newId.take(8)}. The old recording becomes pending again. Published maps are not changed. If the new import fails, nothing changes.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingReplace = null
+                        val number = floorNumber
+                        if (number != null) {
+                            busy = true
+                            scope.launch {
+                                runRequest {
+                                    source.replaceFloorRoute(draftId, oldId, newId, floorName, number)
+                                    removed = removed + newId
+                                    notice = "Route replaced. Tap Refresh workspace and Load / refresh floor to see the new route."
+                                    refresh()
+                                }
+                            }
+                        }
+                    }) { Text("Archive and replace") }
+                },
+                dismissButton = { TextButton(onClick = { pendingReplace = null }) { Text("Cancel") } }
             )
         }
         for (route in routes) IndependentRoutePreview(route)
