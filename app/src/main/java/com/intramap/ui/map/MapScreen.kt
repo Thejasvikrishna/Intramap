@@ -29,6 +29,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
+import com.intramap.BuildConfig
 import com.intramap.data.model.Building
 import com.intramap.data.model.LocationNode
 import com.intramap.domain.search.MapDestination
@@ -154,14 +155,14 @@ fun MapScreen(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Navigation tools",style = MaterialTheme.typography.headlineSmall)
             Text(session.status,style = MaterialTheme.typography.bodySmall)
-            Text("Movement sensors: ${if (running) "running" else "paused"}",style = MaterialTheme.typography.bodySmall)
-            estimate?.let { Text("Position spread: %.1f m".format(it.spreadM),style = MaterialTheme.typography.bodySmall) }
+            if (BuildConfig.DEBUG) Text("Movement sensors: ${if (running) "running" else "paused"}",style = MaterialTheme.typography.bodySmall)
+            estimate?.let { Text("Position accuracy: about %.0f m".format(it.spreadM),style = MaterialTheme.typography.bodySmall) }
             TextButton(enabled = versionId != null && transfer == null,onClick = { options = false; onOpenArPositioning() }) { Text("Scan AR reference for position") }
             TextButton(enabled = session.ready && transfer == null,onClick = { options = false; scanning = true }) { Text("Scan a mapped sign") }
             TextButton(enabled = transfer == null,onClick = { options = false; chooseStart() }) { Text("Correct starting location") }
             TextButton(enabled = session.route != null && !session.arrived && transfer == null,onClick = { session.reportBlocked(); options = false }) { Text("Report next path blocked and reroute") }
             TextButton(enabled = session.blocked.isNotEmpty(),onClick = { session.clearBlocked(); options = false }) { Text("Clear local blocked paths") }
-            TextButton(onClick = { options = false; onOpenDiagnostics() }) { Text("Diagnostics") }
+            if (BuildConfig.DEBUG) TextButton(onClick = { options = false; onOpenDiagnostics() }) { Text("Diagnostics") }
             Spacer(Modifier.height(16.dp))
         }
     }
@@ -253,7 +254,7 @@ fun MapScreen(
                     NavigationMotionControls(enabled = !paused && session.transitionTarget == null,onStep = session::walk,onRunningChanged = { running = it })
                 }
                 if (expanded) {
-                    Text(if (session.ready) "Estimated position, not a verified live fix. Scan a mapped reference if uncertain." else session.status,style = MaterialTheme.typography.bodySmall)
+                    if (session.ready) Text("Estimated position, not a verified live fix. Scan a mapped reference if uncertain.",style = MaterialTheme.typography.bodySmall)
                     Text(session.status,style = MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = voice,onClick = { voice = !voice },label = { Text("Voice guidance") })
