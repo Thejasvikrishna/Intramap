@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.intramap.data.model.*
 import com.intramap.data.supabase.IndependentRouteSource
@@ -91,7 +92,7 @@ fun AdminMappingScreen(onBack: () -> Unit) {
                     floors = workspace.floors(requireNotNull(version).id)
                     if (floorKey.isNotBlank()) refreshFloor()
                 }
-                status = "Workspace refresh succeeded. Recording submission and import are separate steps."
+                status = "Workspace is up to date."
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { status = studioFailure(e) }
             finally { busy = false }
@@ -111,17 +112,23 @@ fun AdminMappingScreen(onBack: () -> Unit) {
             onPublished = { reviewing = false; clearSelection(); status = "Published reviewed map. Visitors can refresh to download it." })
         return
     }
-    Scaffold(topBar = { TopAppBar(title = { Text("Walking map studio") },navigationIcon = { TextButton(enabled = !busy,onClick = onBack) { Text("Back") } }) }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (workspace == null) { Text("Supabase is not configured. Check this build's Supabase URL and publishable key."); return@Column }
-            Text(status)
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            OutlinedButton(enabled = !busy,onClick = { refreshToken++ }) { Text("Refresh workspace / retry connection") }
-            CollapsibleSection("Building setup",buildingSetupOpen,{ buildingSetupOpen = it }) {
-                Text("Editable buildings · owned or shared",style = MaterialTheme.typography.titleMedium)
+    Scaffold(topBar = { TopAppBar(title = { Text("Map Studio") },navigationIcon = { TextButton(enabled = !busy,onClick = onBack) { Text("Back") } }) }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (workspace == null) { StatusBanner("Supabase is not configured. Check this build's Supabase URL and publishable key.",false,true); return@Column }
+            StatusBanner(status,busy,isFailureStatus(status))
+            if (version != null) {
+                val step = when {
+                    floors.isEmpty() && recordings.isEmpty() -> 0
+                    floors.isEmpty() -> 2
+                    else -> 3
+                }
+                StepIndicator(step)
+            }
+            OutlinedButton(enabled = !busy,onClick = { refreshToken++ }) { Text("Refresh") }
+            CollapsibleSection("Buildings",buildingSetupOpen,{ buildingSetupOpen = it }) {
+                Text("Your buildings",style = MaterialTheme.typography.titleSmall)
                 buildings.forEach { item -> OutlinedButton(enabled = !busy,onClick = { open(item) },modifier = Modifier.fillMaxWidth()) { Text(item.name) } }
                 OutlinedTextField(name,{ name = it },label = { Text("New building name") },enabled = !busy,modifier = Modifier.fillMaxWidth())
-                Text("Building ID is assigned automatically.",style = MaterialTheme.typography.bodySmall)
                 Button(enabled = !busy && name.isNotBlank(),onClick = { perform {
                     clearSelection()
                     val current = workspace.editableBuildings()
@@ -130,30 +137,34 @@ fun AdminMappingScreen(onBack: () -> Unit) {
                     floors = workspace.floors(requireNotNull(version).id)
                     key = UUID.randomUUID().toString(); name = ""
                     status = "Building ready. Record, submit and import a route to create a floor."
-                } }) { Text("Create building") }
+                } },modifier = Modifier.fillMaxWidth()) { Text("Create building") }
             }
             if (version != null) {
-                HorizontalDivider()
-                Text("${building?.name} · draft ${version?.versionNo}",style = MaterialTheme.typography.titleMedium)
-                if (floors.isEmpty()) Text("Publication blocked: no imported floors yet. Record, submit and import a route first.")
-                else Text("${floors.size} saved floors. Manage destinations, then review saved geometry and every floor before publication.")
-                OutlinedButton(enabled = !busy && floors.isNotEmpty(),onClick = { managingPlaces = true }) { Text("Manage rooms and shops") }
-                OutlinedButton(enabled = !busy,onClick = { reviewing = true }) { Text("Open draft review / publication checklist") }
-                floors.forEach { floor -> TextButton(enabled = !busy,onClick = { floorKey = floor.floorKey; floorName = floor.name; floorNumber = floor.floorNumber.toString(); loadedFloor = null; start = null; facing = null; end = null }) { Text(floor.name) } }
-                CollapsibleSection("Floor setup",floorSetupOpen,{ floorSetupOpen = it }) {
+                Text("${building?.name} · draft ${version?.versionNo}",style = MaterialTheme.typography.titleLarge)
+                if (floors.isEmpty()) Text("Not ready to publish: no floors yet. Record, submit and import a route first.",color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else Text("${floors.size} floor(s) saved. Add rooms and shops, then review before publishing.",color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = !busy && floors.isNotEmpty(),onClick = { managingPlaces = true },modifier = Modifier.weight(1f)) { Text("Rooms and shops") }
+                    Button(enabled = !busy,onClick = { reviewing = true },modifier = Modifier.weight(1f)) { Text("Review and publish") }
+                }
+                if (floors.isNotEmpty()) Text("Floors",style = MaterialTheme.typography.titleSmall)
+                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    floors.forEach { floor -> FilterChip(selected = floorKey == floor.floorKey,enabled = !busy,onClick = { floorKey = floor.floorKey; floorName = floor.name; floorNumber = floor.floorNumber.toString(); loadedFloor = null; start = null; facing = null; end = null },label = { Text(floor.name) }) }
+                }
+                CollapsibleSection("Floor and recording",floorSetupOpen,{ floorSetupOpen = it }) {
                     OutlinedTextField(floorKey,{ floorKey = it; loadedFloor = null; start = null; facing = null; end = null },label = { Text("Floor ID") },enabled = !busy,modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(floorName,{ floorName = it },label = { Text("Floor name") },enabled = !busy,modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(floorNumber,{ floorNumber = it },label = { Text("Floor number") },enabled = !busy,modifier = Modifier.fillMaxWidth())
-                    Text("Floor geometry is created from imported walking traces, not by entering these labels.")
-                    OutlinedButton(enabled = !busy && floorKey.isNotBlank(),onClick = { perform { refreshFloor(); status = "Floor refreshed from server." } }) { Text("Load / refresh floor") }
-                    Button(enabled = !busy && floorKey.isNotBlank() && floorName.isNotBlank() && floorNumber.toIntOrNull() != null,onClick = { recordingAnchor = null; recording = true }) { Text("Walk and record a route") }
+                    Text("The floor layout is built from recorded walks, not from these labels.",style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedButton(enabled = !busy && floorKey.isNotBlank(),onClick = { perform { refreshFloor(); status = "Floor refreshed." } },modifier = Modifier.fillMaxWidth()) { Text("Load floor") }
+                    Button(enabled = !busy && floorKey.isNotBlank() && floorName.isNotBlank() && floorNumber.toIntOrNull() != null,onClick = { recordingAnchor = null; recording = true },modifier = Modifier.fillMaxWidth()) { Text("Record a walk") }
                 }
                 if (loadedFloor == floorKey.trim()) {
                     if (nodes.isNotEmpty()) {
-                        Text("Select the physical start and facing landmarks before importing a joining route. Proximity alone never joins paths.")
+                        Text("To connect a new walk, pick where it starts and which way you face. Paths are never joined by proximity alone.",style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
                         WorkspaceNodePicker("Starting landmark",nodes,start) { start = it; if (facing == it) facing = null }
                         WorkspaceNodePicker("Facing landmark",nodes.filter { it.nodeKey != start },facing) { facing = it }
-                        WorkspaceNodePicker("Optional end join: only if physically reached",nodes,end) { end = it }
+                        WorkspaceNodePicker("End landmark (optional)",nodes,end) { end = it }
                         val selectedOwner = building
                         val selectedVersion = version
                         if (client != null && selectedOwner != null && selectedVersion != null) key(selectedVersion.id,floorKey.trim()) {
@@ -161,20 +172,53 @@ fun AdminMappingScreen(onBack: () -> Unit) {
                                 start = anchor; facing = direction; end = null; recordingAnchor = anchor; recording = true
                             })
                         }
-                    } else Text("First route: its start and Forward direction define the floor's local frame.")
-                    Text("Submitted recordings awaiting import",style = MaterialTheme.typography.titleMedium)
-                    Text("Import requires the place-aware backend migrations 0011–0014. No legacy import fallback will discard destinations.",style = MaterialTheme.typography.bodySmall)
+                    } else Text("The first walk on a floor sets its starting point and forward direction.",style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Recordings waiting to be imported",style = MaterialTheme.typography.titleMedium)
                     recordings.forEach { item -> OutlinedButton(enabled = !busy && floorName.isNotBlank() && floorNumber.toIntOrNull() != null && (nodes.isEmpty() || (start != null && facing != null && start != facing)),onClick = { perform {
                         workspace.importRecording(item.id,requireNotNull(version).id,floorName.trim(),floorNumber.toInt(),start,facing,end)
-                        refreshFloor(); status = "Route and destinations imported. Review all floors before publishing."
-                    } },modifier = Modifier.fillMaxWidth()) { Text("Import route and places ${item.id.take(8)}") } }
-                    if (recordings.isEmpty()) Text("No submitted recordings waiting on this floor. Stop and submit your recording before returning here.")
+                        refreshFloor(); status = "Route and places imported. Review all floors before publishing."
+                    } },modifier = Modifier.fillMaxWidth()) { Text("Import recording ${item.id.take(8)}") } }
+                    if (recordings.isEmpty()) Text("Nothing waiting. Finish and submit a recording, then come back here.",color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val draftForPanel = version
                     if (independentSource != null && draftForPanel != null) {
                         IndependentImportPanel(independentSource,draftForPanel.id,floorKey.trim(),floorName,floorNumber.toIntOrNull(),recordings.filter { it.startAnchorKey == null }.map { it.id },!busy,{ refreshToken++ })
                     }
                 }
             }
+        }
+    }
+}
+
+private fun isFailureStatus(text: String): Boolean {
+    val t = text.lowercase()
+    return listOf("failed","denied","expired","unavailable","timed out","cannot","not configured").any { it in t }
+}
+
+@Composable
+private fun StatusBanner(text: String,busy: Boolean,isError: Boolean) {
+    val container = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
+    val content = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
+    Surface(color = container,contentColor = content,shape = MaterialTheme.shapes.medium) {
+        Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(text,style = MaterialTheme.typography.bodyMedium)
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun StepIndicator(current: Int) {
+    val steps = listOf("Record","Submit","Import","Review","Publish")
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp),verticalAlignment = Alignment.CenterVertically) {
+        steps.forEachIndexed { index,label ->
+            val active = index == current
+            val done = index < current
+            Text(
+                "${if (done) "✓" else "${index + 1}"} $label",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
