@@ -15,7 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun IndependentImportPanel(source: IndependentRouteSource, draftId: String, floorKey: String, floorName: String, floorNumber: Int?, unanchoredRecordingIds: List<String>, enabled: Boolean) {
+internal fun IndependentImportPanel(source: IndependentRouteSource, draftId: String, floorKey: String, floorName: String, floorNumber: Int?, unanchoredRecordingIds: List<String>, enabled: Boolean, onChanged: () -> Unit) {
     key(source, draftId, floorKey) {
         val scope = rememberCoroutineScope()
         var routes by remember { mutableStateOf(emptyList<IndependentRouteSnapshot>()) }
@@ -96,8 +96,9 @@ internal fun IndependentImportPanel(source: IndependentRouteSource, draftId: Str
                                 runRequest {
                                     source.replaceFloorRoute(draftId, oldId, newId, floorName, number)
                                     removed = removed + newId
-                                    notice = "Route replaced. Tap Refresh workspace and Load / refresh floor to see the new route."
+                                    notice = "Route replaced. Workspace refreshed."
                                     refresh()
+                                    onChanged()
                                 }
                             }
                         }
