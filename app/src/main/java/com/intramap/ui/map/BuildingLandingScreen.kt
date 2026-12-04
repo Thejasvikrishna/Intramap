@@ -1,5 +1,6 @@
 package com.intramap.ui.map
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,7 +63,7 @@ fun BuildingLandingScreen(
                     Text("Explore indoors",Modifier.weight(1f),style = MaterialTheme.typography.titleLarge)
                     TextButton(enabled = !loading,onClick = onRefresh) { Text(if (loading) "Updating…" else "Refresh") }
                 }
-                Text(status,style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (status.isNotBlank()) Text(status,style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
                 when {
                     matches.isEmpty() -> {
                         Text(if (term.isNotEmpty()) "No matching buildings" else if (loading) "Finding published maps" else "No maps available",style = MaterialTheme.typography.titleMedium)
@@ -71,14 +72,14 @@ fun BuildingLandingScreen(
                     selected != null -> {
                         Text(selected.buildingName,style = MaterialTheme.typography.titleMedium)
                         if (selected.description.isNotBlank()) Text(selected.description,style = MaterialTheme.typography.bodyMedium,maxLines = 2,overflow = TextOverflow.Ellipsis)
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             selected.floors.sortedBy { it.floorNumber }.forEach { f ->
                                 FilterChip(selected = floor?.floorId == f.floorId,onClick = { chosenFloor = f.floorId; reset++ },label = { Text(f.floorName) })
                             }
                         }
                         if (floor != null) Button(onClick = { onOpen(selected,floor.floorId) },modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Explore ${floor.floorName}") }
                         else Text("This building has no available floors.",style = MaterialTheme.typography.bodyMedium)
-                        Text("Map preview · location not set",style = MaterialTheme.typography.labelSmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Preview only · your location isn't shown here",style = MaterialTheme.typography.labelSmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (matches.size > 1) {
                             HorizontalDivider()
                             Text("Choose a building",style = MaterialTheme.typography.labelLarge)
@@ -87,7 +88,7 @@ fun BuildingLandingScreen(
                                     Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             Text(b.buildingName,style = MaterialTheme.typography.titleSmall)
-                                            Text("${b.floors.size} floors",style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(if (b.floors.size == 1) "1 floor" else "${b.floors.size} floors",style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         if (b.buildingId == selected.buildingId) Text("Selected",style = MaterialTheme.typography.labelMedium,color = MaterialTheme.colorScheme.primary)
                                     }
