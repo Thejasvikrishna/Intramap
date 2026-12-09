@@ -50,6 +50,7 @@ fun AdminMappingScreen(onBack: () -> Unit) {
     var status by remember { mutableStateOf("Open a building, record a route, submit, import, then review and publish.") }
     var reviewing by remember { mutableStateOf(false) }
     var managingPlaces by remember { mutableStateOf(false) }
+    var arEnrolling by remember { mutableStateOf(false) }
     var refreshToken by remember { mutableIntStateOf(0) }
     var buildingSetupOpen by rememberSaveable { mutableStateOf(true) }
     var floorSetupOpen by rememberSaveable { mutableStateOf(true) }
@@ -102,6 +103,10 @@ fun AdminMappingScreen(onBack: () -> Unit) {
         PathRecordingScreen(requireNotNull(building).id,floorKey.trim(),recordingAnchor,onBack = { recording = false; loadedFloor = null; refreshToken++ })
         return
     }
+    if (arEnrolling && client != null && building != null && version != null) {
+        ArReferenceEnrollmentScreen(client,requireNotNull(building),requireNotNull(version).id,floors,onBack = { arEnrolling = false })
+        return
+    }
     if (managingPlaces && client != null && building != null && version != null) {
         DraftPlaceManagementScreen(client,requireNotNull(building),requireNotNull(version).id,onBack = { managingPlaces = false; loadedFloor = null; refreshToken++ })
         return
@@ -147,6 +152,7 @@ fun AdminMappingScreen(onBack: () -> Unit) {
                     OutlinedButton(enabled = !busy && floors.isNotEmpty(),onClick = { managingPlaces = true },modifier = Modifier.weight(1f)) { Text("Rooms and shops") }
                     Button(enabled = !busy,onClick = { reviewing = true },modifier = Modifier.weight(1f)) { Text("Review and publish") }
                 }
+                OutlinedButton(enabled = !busy && floors.isNotEmpty(),onClick = { arEnrolling = true },modifier = Modifier.fillMaxWidth()) { Text("AR reference signs") }
                 if (floors.isNotEmpty()) Text("Floors",style = MaterialTheme.typography.titleSmall)
                 Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     floors.forEach { floor -> FilterChip(selected = floorKey == floor.floorKey,enabled = !busy,onClick = { floorKey = floor.floorKey; floorName = floor.name; floorNumber = floor.floorNumber.toString(); loadedFloor = null; start = null; facing = null; end = null },label = { Text(floor.name) }) }

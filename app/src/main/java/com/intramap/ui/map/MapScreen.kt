@@ -37,7 +37,9 @@ import com.intramap.domain.search.destinationCatalog
 import com.intramap.navigation.NavigationSession
 import com.intramap.sensors.HeadingMath
 import com.intramap.ui.navigation.ArPoseResult
+import com.intramap.ui.navigation.CameraGuidanceOverlay
 import com.intramap.ui.navigation.FloorChangeControls
+import com.intramap.ui.navigation.HeadingState
 import com.intramap.ui.navigation.NavigationMotionControls
 import com.intramap.ui.vision.LandmarkScannerScreen
 import java.util.Locale
@@ -64,6 +66,8 @@ fun MapScreen(
     var startSelectionId by remember { mutableStateOf<String?>(null) }
     var scanning by remember { mutableStateOf(false) }
     var options by remember { mutableStateOf(false) }
+    var guiding by remember { mutableStateOf(false) }
+    val headingState = remember { HeadingState() }
     var expanded by rememberSaveable(building.buildingId) { mutableStateOf(false) }
     var confirmFloor by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
@@ -91,6 +95,12 @@ fun MapScreen(
         val target = session.routeNodes.drop(session.nextIndex)
             .firstOrNull { it.floorId == e.floorId && hypot(e.x - it.x, e.y - it.y) > 0.6 } ?: return null
         return HeadingMath.bearing(e.x, e.y, target.x.toDouble(), target.y.toDouble())
+    }
+    fun distanceToNextM(): Double? {
+        val e = session.estimate ?: return null
+        val next = session.nextNode ?: return null
+        if (next.floorId != e.floorId) return null
+        return hypot(e.x - next.x, e.y - next.y)
     }
     fun chooseStart() {
         session.pauseMotion()
@@ -124,6 +134,7 @@ fun MapScreen(
     BackHandler(enabled = !scanning && !pickingStart && !options && !confirmExit && !confirmFloor && pointChoicesId == null) {
         when { query.isNotEmpty() -> query = ""; previewId != null -> previewId = null; expanded -> expanded = false; else -> leave() }
     }
+    BackHandler(enabled = guiding) { guiding = false }
     if (scanning) {
         LandmarkScannerScreen(building = building,onBack = { scanning = false },onUseObservation = {
             if (session.pendingFloorArrival == null) session.applyObservation(it)
@@ -165,6 +176,7 @@ fun MapScreen(
             Text(session.status,style = MaterialTheme.typography.bodySmall)
             if (BuildConfig.DEBUG) Text("Movement sensors: ${if (running) "running" else "paused"}",style = MaterialTheme.typography.bodySmall)
             estimate?.let { Text("Position accuracy: about %.0f m".format(it.spreadM),style = MaterialTheme.typography.bodySmall) }
+            TextButton(enabled = session.route != null && !session.arrived && transfer == null,onClick = { options = false; guiding = true }) { Text("Camera guidance (arrow view)") }
             TextButton(enabled = versionId != null && transfer == null,onClick = { options = false; onOpenArPositioning() }) { Text("Scan AR reference for position") }
             TextButton(enabled = session.ready && transfer == null,onClick = { options = false; scanning = true }) { Text("Scan a mapped sign") }
             TextButton(enabled = transfer == null,onClick = { options = false; chooseStart() }) { Text("Correct starting location") }
@@ -259,7 +271,7 @@ fun MapScreen(
                 if (session.ready && (expanded || transfer != null || session.transitionTarget != null)) FloorChangeControls(session,
                     onConfirmArrival = { session.pauseMotion(); confirmFloor = true },onCorrectLocation = { if (transfer == null) chooseStart() })
                 if (session.ready && session.route != null && !session.arrived && transfer == null) key(session.motionEpoch) {
-                    NavigationMotionControls(enabled = !paused && session.transitionTarget == null,onStep = session::walk,onRunningChanged = { running = it },routeBearingDeg = { routeBearingNow() })
+                    NavigationMotionControls(enabled = !paused && session.transitionTarget == null,onStep = session::walk,onRunningChanged = { running = it },routeBearingDeg = { routeBearingNow() },headingState = headingState)
                 }
                 if (expanded) {
                     if (session.ready) Text("Estimated position, not a verified live fix. Scan a mapped reference if uncertain.",style = MaterialTheme.typography.bodySmall)
@@ -272,6 +284,14 @@ fun MapScreen(
                 session.errors.forEach { Text(it,color = MaterialTheme.colorScheme.error,style = MaterialTheme.typography.bodySmall) }
             }
         }
+        if (guiding) CameraGuidanceOverlay(
+            headingState = headingState,
+            routeBearingDeg = { routeBearingNow() },
+            distanceM = { distanceToNextM() },
+            instruction = guidance,
+            trackingRunning = running,
+            onClose = { guiding = false }
+        )
     }
 }
 

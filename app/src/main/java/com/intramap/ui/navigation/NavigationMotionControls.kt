@@ -33,13 +33,16 @@ import kotlin.math.abs
  * While walking, the heading is gently trimmed towards the route direction when the user
  * is walking roughly along it (map matching), which removes slow gyroscope drift. If the
  * user walks the opposite way the trim is not applied and a warning is shown.
+ *
+ * When [headingState] is given, the calibrated heading is shared with camera guidance.
  */
 @Composable
 fun NavigationMotionControls(
     enabled: Boolean,
     onStep: (Double, Double) -> Unit,
     onRunningChanged: (Boolean) -> Unit,
-    routeBearingDeg: () -> Double? = { null }
+    routeBearingDeg: () -> Double? = { null },
+    headingState: HeadingState? = null
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -63,9 +66,11 @@ fun NavigationMotionControls(
         ImuRecorder(
             context.applicationContext,
             onAccel = { _, _, _, _ -> },
-            onAzimuth = {
-                azimuth = it
+            onAzimuth = { value ->
+                azimuth = value
                 headingAtNs = SystemClock.elapsedRealtimeNanos()
+                headingState?.azimuthDeg = value
+                headingState?.touch()
             },
             onStep = { timestamp ->
                 val now = SystemClock.elapsedRealtimeNanos()
@@ -84,6 +89,7 @@ fun NavigationMotionControls(
                             abs(d) <= 30.0 -> {
                                 val trim = (-0.12 * d).coerceIn(-2.0, 2.0)
                                 offset += trim.toFloat()
+                                headingState?.offsetDeg = offset
                                 heading = HeadingMath.normalize(heading + trim)
                                 awayCount = 0
                             }
@@ -103,6 +109,7 @@ fun NavigationMotionControls(
     fun stop(message: String) {
         running = false
         calibrated = false
+        headingState?.calibrated = false
         headingAtNs = -1L
         acceptAfterNs = Long.MAX_VALUE
         lastStepNs = -1L
@@ -119,6 +126,7 @@ fun NavigationMotionControls(
         }
 
         calibrated = false
+        headingState?.calibrated = false
         headingAtNs = -1L
         acceptAfterNs = Long.MAX_VALUE
         lastStepNs = -1L
@@ -142,6 +150,8 @@ fun NavigationMotionControls(
         }
         val facing = HeadingMath.normalize(route + relative)
         offset = (facing - azimuth).toFloat()
+        headingState?.offsetDeg = offset
+        headingState?.calibrated = true
         acceptAfterNs = SystemClock.elapsedRealtimeNanos()
         lastStepNs = -1L
         awayCount = 0
@@ -165,6 +175,7 @@ fun NavigationMotionControls(
         onDispose {
             owner.lifecycle.removeObserver(observer)
             recorder.stop()
+            headingState?.calibrated = false
             currentOnRunning(false)
         }
     }
