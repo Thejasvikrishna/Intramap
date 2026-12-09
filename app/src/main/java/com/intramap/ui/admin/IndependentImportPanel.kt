@@ -14,6 +14,18 @@ import com.intramap.data.supabase.IndependentRouteSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+private fun friendlyRouteError(e: Exception): String {
+    val text = generateSequence<Throwable>(e) { it.cause }.take(6).joinToString(" ") { it.message.orEmpty() }.lowercase()
+    return when {
+        "only unstaged" in text -> "This recording is already staged or imported on a map version, so it cannot be deleted from here. No data was changed."
+        "recording owner" in text || "42501" in text -> "Only the account that made this recording, with edit access to the building, can change it. No data was changed."
+        "sign in first" in text || "jwt" in text -> "Your session has expired. Sign in again, then retry."
+        "duplicate key" in text || "23505" in text -> "This recording is already staged on another map version, so it cannot be staged again. No data was changed."
+        "timeout" in text || "unable to resolve host" in text || "failed to connect" in text -> "The server could not be reached. Check your connection, then reload before retrying."
+        else -> "The request could not be confirmed. Reload before retrying. No routes were joined."
+    }
+}
+
 @Composable
 internal fun IndependentImportPanel(source: IndependentRouteSource, draftId: String, floorKey: String, floorName: String, floorNumber: Int?, unanchoredRecordingIds: List<String>, enabled: Boolean, onChanged: () -> Unit) {
     key(source, draftId, floorKey) {
@@ -33,9 +45,10 @@ internal fun IndependentImportPanel(source: IndependentRouteSource, draftId: Str
         suspend fun runRequest(block: suspend () -> Unit) {
             busy = true
             error = null
+            notice = null
             try { block() }
             catch (e: CancellationException) { throw e }
-            catch (_: Exception) { error = "The request could not be confirmed. Reload before retrying. No routes were joined." }
+            catch (e: Exception) { error = friendlyRouteError(e) }
             finally { busy = false }
         }
         LaunchedEffect(Unit) { runRequest { refresh() } }
@@ -74,7 +87,7 @@ internal fun IndependentImportPanel(source: IndependentRouteSource, draftId: Str
                     TextButton(onClick = {
                         pendingDelete = null
                         busy = true
-                        scope.launch { runRequest { source.deleteUnimported(id); removed = removed + id } }
+                        scope.launch { runRequest { source.deleteUnimported(id); removed = removed + id; notice = "Recording ${id.take(8)} deleted." } }
                     }) { Text("Delete permanently") }
                 },
                 dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } }
@@ -96,9 +109,9 @@ internal fun IndependentImportPanel(source: IndependentRouteSource, draftId: Str
                                 runRequest {
                                     source.replaceFloorRoute(draftId, oldId, newId, floorName, number)
                                     removed = removed + newId
-                                    notice = "Route replaced. Workspace refreshed."
                                     refresh()
                                     onChanged()
+                                    notice = "Route replaced. Workspace refreshed."
                                 }
                             }
                         }
