@@ -2,6 +2,8 @@ package com.intramap.ui.navigation
 
 import android.Manifest
 import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.opengl.GLSurfaceView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,10 +22,16 @@ import com.intramap.ar.ArAvailabilityChecker
 import com.intramap.ar.ArCameraRenderer
 import com.intramap.ar.ArReferenceSession
 import com.intramap.ar.ArSessionState
+import com.intramap.ar.ReferenceBitmap
 import com.intramap.data.model.Building
+import com.intramap.data.supabase.ReferenceRegistrationSource
+import com.intramap.data.supabase.SupabaseClientFactory
 import com.intramap.domain.localization.PlanarPose
 import com.intramap.domain.localization.ReferenceAlignmentResult
 import com.intramap.domain.localization.RegisteredReferencePose
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ArReferenceCameraScreen(
@@ -38,8 +46,9 @@ fun ArReferenceCameraScreen(
     var permission by remember { mutableStateOf(ArAvailabilityChecker.hasCameraPermission(context)) }
     var availability by remember { mutableStateOf<ArAvailability?>(null) }
     var session by remember { mutableStateOf<ArReferenceSession?>(null) }
+    var images by remember { mutableStateOf<Map<String, ReferenceBitmap>?>(null) }
     var status by remember {
-        mutableStateOf("AR reference positioning is unavailable until a supported AR session starts.")
+        mutableStateOf("Loading reference images…")
     }
     val state = session?.state?.collectAsState()?.value
         ?: com.intramap.ar.ArSessionEvent(com.intramap.ar.ArSessionState.IDLE, "AR not started.")
@@ -53,6 +62,35 @@ fun ArReferenceCameraScreen(
 
     LaunchedEffect(activity, permission) {
         if (activity != null) availability = ArAvailabilityChecker.check(activity)
+    }
+
+    LaunchedEffect(versionId, registrations) {
+        val client = SupabaseClientFactory.client
+        if (client == null) {
+            images = emptyMap()
+            status = "Supabase is not configured."
+            return@LaunchedEffect
+        }
+        try {
+            val assets = withContext(Dispatchers.IO) { ReferenceRegistrationSource(client).imageAssets(versionId) }
+            val wanted = registrations.map { it.referenceKey }.toSet()
+            val decoded = withContext(Dispatchers.Default) {
+                assets.filter { it.referenceKey in wanted }.mapNotNull { asset ->
+                    BitmapFactory.decodeByteArray(asset.bytes, 0, asset.bytes.size)?.let { bitmap ->
+                        val argb = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: bitmap
+                        asset.referenceKey to ReferenceBitmap(argb, asset.widthM.toFloat())
+                    }
+                }.toMap()
+            }
+            images = decoded
+            status = if (decoded.isEmpty()) "No reference images could be loaded."
+            else "${decoded.size} reference image(s) ready. Start AR positioning."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            images = emptyMap()
+            status = "Could not download the reference images. Check your connection."
+        }
     }
 
     DisposableEffect(owner, session) {
@@ -90,17 +128,18 @@ fun ArReferenceCameraScreen(
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
-                                enabled = session == null || state.state in listOf(
+                                enabled = images?.isNotEmpty() == true && (session == null || state.state in listOf(
                                     ArSessionState.IDLE,
                                     ArSessionState.FAILED,
                                     ArSessionState.CLOSED
-                                ),
+                                )),
                                 onClick = {
                                     val created = ArReferenceSession(
                                         context,
                                         building.buildingId,
                                         versionId,
-                                        registrations
+                                        registrations,
+                                        images.orEmpty()
                                     ) { result ->
                                         if (result is ReferenceAlignmentResult.Accepted) {
                                             onAcceptedPose(
@@ -111,7 +150,7 @@ fun ArReferenceCameraScreen(
                                     }
                                     session = created
                                     status = if (created.start()) {
-                                        "AR started. Scan a registered reference image."
+                                        "AR started. Point the camera at a registered sign."
                                     } else {
                                         created.state.value.message
                                     }

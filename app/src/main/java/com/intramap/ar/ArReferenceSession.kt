@@ -1,12 +1,15 @@
 package com.intramap.ar
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.SystemClock
+import com.google.ar.core.AugmentedImageDatabase
 import com.google.ar.core.Config
 import com.google.ar.core.Frame
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.exceptions.CameraNotAvailableException
+import com.google.ar.core.exceptions.ImageInsufficientQualityException
 import com.google.ar.core.exceptions.SessionPausedException
 import com.google.ar.core.exceptions.UnavailableApkTooOldException
 import com.google.ar.core.exceptions.UnavailableArcoreNotInstalledException
@@ -32,11 +35,15 @@ data class ArSessionEvent(
     val trackingFailure: TrackingFailureReason? = null
 )
 
+/** A decoded reference photo and the real-world width of the printed sign, in metres. */
+class ReferenceBitmap(val bitmap: Bitmap, val widthM: Float)
+
 class ArReferenceSession(
     context: Context,
     private val buildingId: String,
     private val versionId: String,
     private val registrations: List<RegisteredReferencePose>,
+    private val images: Map<String, ReferenceBitmap> = emptyMap(),
     private val onObservation: (ReferenceAlignmentResult) -> Unit
 ) : AutoCloseable {
     private val appContext = context.applicationContext
@@ -71,6 +78,26 @@ class ArReferenceSession(
                 val created = Session(appContext)
                 val config = Config(created)
                 config.focusMode = Config.FocusMode.AUTO
+                config.updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+
+                // Without an image database ARCore never reports AugmentedImage trackables.
+                val database = AugmentedImageDatabase(created)
+                var added = 0
+                for ((key, reference) in images) {
+                    if (registrations.none { it.referenceKey == key }) continue
+                    try {
+                        database.addImage(key, reference.bitmap, reference.widthM)
+                        added++
+                    } catch (_: ImageInsufficientQualityException) {
+                    } catch (_: IllegalArgumentException) {
+                    }
+                }
+                if (added == 0) {
+                    try { created.close() } catch (_: Exception) {}
+                    fail("No usable reference images. Register clear signs in the Studio first.")
+                    return false
+                }
+                config.augmentedImageDatabase = database
                 created.configure(config)
                 created.resume()
                 session = created
