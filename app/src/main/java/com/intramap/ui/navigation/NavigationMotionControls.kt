@@ -2,12 +2,14 @@ package com.intramap.ui.navigation
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.hardware.SensorManager
 import android.os.Build
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -17,29 +19,44 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.intramap.sensors.HeadingMath
 import com.intramap.sensors.ImuRecorder
-import androidx.compose.foundation.rememberScrollState
+import kotlin.math.abs
 
+/**
+ * Step tracking with route-relative heading calibration.
+ *
+ * Calibration: the user states where the next route direction is relative to the way they
+ * are physically facing (ahead, right, behind, left). The app then knows the map heading of
+ * the phone, instead of assuming that "forward" means map-up.
+ *
+ * While walking, the heading is gently trimmed towards the route direction when the user
+ * is walking roughly along it (map matching), which removes slow gyroscope drift. If the
+ * user walks the opposite way the trim is not applied and a warning is shown.
+ */
 @Composable
 fun NavigationMotionControls(
     enabled: Boolean,
     onStep: (Double, Double) -> Unit,
-    onRunningChanged: (Boolean) -> Unit
+    onRunningChanged: (Boolean) -> Unit,
+    routeBearingDeg: () -> Double? = { null }
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val currentOnStep by rememberUpdatedState(onStep)
     val currentOnRunning by rememberUpdatedState(onRunningChanged)
     val currentEnabled by rememberUpdatedState(enabled)
+    val currentBearing by rememberUpdatedState(routeBearingDeg)
 
     var running by remember { mutableStateOf(false) }
     var calibrated by remember { mutableStateOf(false) }
-    var upright by remember { mutableStateOf(true) }
     var azimuth by remember { mutableFloatStateOf(0f) }
     var offset by remember { mutableFloatStateOf(0f) }
     var headingAtNs by remember { mutableLongStateOf(-1L) }
     var acceptAfterNs by remember { mutableLongStateOf(Long.MAX_VALUE) }
     var lastStepNs by remember { mutableLongStateOf(-1L) }
+    var awayCount by remember { mutableIntStateOf(0) }
+    var needsFigureEight by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Start tracking to begin.") }
 
     val recorder = remember(context) {
@@ -59,9 +76,26 @@ fun NavigationMotionControls(
                     headingAtNs >= 0 && now - headingAtNs in 0L..2_000_000_000L
                 ) {
                     lastStepNs = timestamp
-                    val heading = ((azimuth + offset) % 360f + 360f) % 360f
-                    currentOnStep(0.70, heading.toDouble())
+                    var heading = HeadingMath.normalize(azimuth.toDouble() + offset)
+                    val route = currentBearing()
+                    if (route != null) {
+                        val d = HeadingMath.diff(heading, route)
+                        when {
+                            abs(d) <= 30.0 -> {
+                                val trim = (-0.12 * d).coerceIn(-2.0, 2.0)
+                                offset += trim.toFloat()
+                                heading = HeadingMath.normalize(heading + trim)
+                                awayCount = 0
+                            }
+                            abs(d) >= 135.0 -> awayCount++
+                            else -> awayCount = 0
+                        }
+                    }
+                    currentOnStep(0.70, heading)
                 }
+            },
+            onAccuracy = { accuracy ->
+                needsFigureEight = accuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW
             }
         )
     }
@@ -72,6 +106,7 @@ fun NavigationMotionControls(
         headingAtNs = -1L
         acceptAfterNs = Long.MAX_VALUE
         lastStepNs = -1L
+        awayCount = 0
         recorder.stop()
         currentOnRunning(false)
         status = message
@@ -87,11 +122,31 @@ fun NavigationMotionControls(
         headingAtNs = -1L
         acceptAfterNs = Long.MAX_VALUE
         lastStepNs = -1L
-        recorder.upright = upright
+        awayCount = 0
+        recorder.autoOrientation = true
         running = recorder.start(null)
         currentOnRunning(running)
-        status = if (running) "Hold the phone as you walk."
+        status = if (running) "Hold the phone in front of you as you walk."
         else recorder.lastError ?: "Sensors unavailable."
+    }
+
+    /**
+     * @param relative where the next route direction is, relative to the way the user is
+     * facing: 0 ahead, -90 on the right, 180 behind, +90 on the left.
+     */
+    fun calibrate(relative: Double) {
+        val route = currentBearing()
+        if (route == null) {
+            status = "Route direction unavailable. Stand at the route start and try again."
+            return
+        }
+        val facing = HeadingMath.normalize(route + relative)
+        offset = (facing - azimuth).toFloat()
+        acceptAfterNs = SystemClock.elapsedRealtimeNanos()
+        lastStepNs = -1L
+        awayCount = 0
+        calibrated = true
+        status = "Tracking active."
     }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -147,31 +202,45 @@ fun NavigationMotionControls(
 
             Text(
                 if (running && calibrated) "Tracking active"
-                else if (running) "Align direction"
+                else if (running) "Set direction"
                 else status,
                 style = MaterialTheme.typography.bodyMedium
             )
         }
 
         if (running && !calibrated) {
-            Text("Point the phone along the corridor you are facing.")
+            Text("Stand still and face the way you will walk. Where is the next point on the route?")
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.horizontalScroll(rememberScrollState())
             ) {
-                listOf("Forward" to 0f, "Right" to 90f, "Back" to 180f, "Left" to 270f).forEach { (label, angle) ->
-                    AssistChip(
-                        onClick = {
-                            offset = angle - azimuth
-                            acceptAfterNs = SystemClock.elapsedRealtimeNanos()
-                            lastStepNs = -1L
-                            calibrated = true
-                            status = "Tracking active."
-                        },
-                        label = { Text(label) }
-                    )
+                listOf(
+                    "Ahead of me" to 0.0,
+                    "On my right" to -90.0,
+                    "Behind me" to 180.0,
+                    "On my left" to 90.0
+                ).forEach { (label, relative) ->
+                    AssistChip(onClick = { calibrate(relative) }, label = { Text(label) })
                 }
             }
+        }
+
+        if (running && calibrated) {
+            if (awayCount >= 3) {
+                Text(
+                    "You seem to be walking away from the route. Turn around, or face the route and tap Re-align.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            OutlinedButton(onClick = { calibrate(0.0) }) { Text("Re-align: I am facing the route") }
+        }
+
+        if (running && needsFigureEight) {
+            Text(
+                "Compass accuracy is low. Move the phone in a figure-8 motion, then re-align.",
+                style = MaterialTheme.typography.bodySmall
+            )
         }
     }
 }

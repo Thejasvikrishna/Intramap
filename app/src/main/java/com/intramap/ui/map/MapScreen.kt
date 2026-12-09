@@ -35,11 +35,13 @@ import com.intramap.data.model.LocationNode
 import com.intramap.domain.search.MapDestination
 import com.intramap.domain.search.destinationCatalog
 import com.intramap.navigation.NavigationSession
+import com.intramap.sensors.HeadingMath
 import com.intramap.ui.navigation.ArPoseResult
 import com.intramap.ui.navigation.FloorChangeControls
 import com.intramap.ui.navigation.NavigationMotionControls
 import com.intramap.ui.vision.LandmarkScannerScreen
 import java.util.Locale
+import kotlin.math.hypot
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,6 +86,12 @@ fun MapScreen(
     val maxSheet = (LocalConfiguration.current.screenHeightDp * if (expanded) 0.60f else 0.36f).dp
     val guidance = if (session.arrived && routeEntry?.independentPlaceId != null) "Estimated arrival near ${routeEntry.name}. Verify the entrance or sign." else session.instruction
     fun floorLabel(id: String) = building.floors.firstOrNull { it.floorId == id }?.floorName ?: id
+    fun routeBearingNow(): Double? {
+        val e = session.estimate ?: return null
+        val target = session.routeNodes.drop(session.nextIndex)
+            .firstOrNull { it.floorId == e.floorId && hypot(e.x - it.x, e.y - it.y) > 0.6 } ?: return null
+        return HeadingMath.bearing(e.x, e.y, target.x.toDouble(), target.y.toDouble())
+    }
     fun chooseStart() {
         session.pauseMotion()
         startSelectionId = catalog.firstOrNull { it.anchorNodeId == session.selectedStartId }?.selectionId
@@ -251,7 +259,7 @@ fun MapScreen(
                 if (session.ready && (expanded || transfer != null || session.transitionTarget != null)) FloorChangeControls(session,
                     onConfirmArrival = { session.pauseMotion(); confirmFloor = true },onCorrectLocation = { if (transfer == null) chooseStart() })
                 if (session.ready && session.route != null && !session.arrived && transfer == null) key(session.motionEpoch) {
-                    NavigationMotionControls(enabled = !paused && session.transitionTarget == null,onStep = session::walk,onRunningChanged = { running = it })
+                    NavigationMotionControls(enabled = !paused && session.transitionTarget == null,onStep = session::walk,onRunningChanged = { running = it },routeBearingDeg = { routeBearingNow() })
                 }
                 if (expanded) {
                     if (session.ready) Text("Estimated position, not a verified live fix. Scan a mapped reference if uncertain.",style = MaterialTheme.typography.bodySmall)

@@ -16,7 +16,8 @@ class ImuRecorder(
     context: Context,
     private val onAccel: (Long, Float, Float, Float) -> Unit,
     private val onAzimuth: (Float) -> Unit,
-    private val onStep: (Long) -> Unit
+    private val onStep: (Long) -> Unit,
+    private val onAccuracy: (Int) -> Unit = {}
 ) : SensorEventListener {
 
     private val appContext = context.applicationContext
@@ -37,6 +38,13 @@ class ImuRecorder(
     private val fallbackDetector = StepDetector()
 
     var upright = true
+
+    /**
+     * When true the heading is the direction the user points the phone, whether it is held
+     * upright or flat. When false the legacy upright/flat remapping selected by [upright]
+     * is used, which keeps recordings made with the old behaviour comparable.
+     */
+    var autoOrientation = false
 
     val hasSystemStepDetector: Boolean
         get() = systemStep != null
@@ -232,25 +240,29 @@ class ImuRecorder(
             Sensor.TYPE_ROTATION_VECTOR -> {
                 SensorManager.getRotationMatrixFromVector(rotMatrix, v)
 
-                val matrix = if (upright) {
-                    val ok = SensorManager.remapCoordinateSystem(
-                        rotMatrix,
-                        SensorManager.AXIS_X,
-                        SensorManager.AXIS_Z,
-                        remapped
-                    )
-
-                    if (!ok) return
-                    remapped
+                val azimuth: Float = if (autoOrientation) {
+                    (HeadingMath.pointingHeading(rotMatrix) ?: return).toFloat()
                 } else {
-                    rotMatrix
+                    val matrix = if (upright) {
+                        val ok = SensorManager.remapCoordinateSystem(
+                            rotMatrix,
+                            SensorManager.AXIS_X,
+                            SensorManager.AXIS_Z,
+                            remapped
+                        )
+
+                        if (!ok) return
+                        remapped
+                    } else {
+                        rotMatrix
+                    }
+
+                    SensorManager.getOrientation(matrix, orient)
+
+                    (
+                            (Math.toDegrees(orient[0].toDouble()) + 360.0) % 360.0
+                            ).toFloat()
                 }
-
-                SensorManager.getOrientation(matrix, orient)
-
-                val azimuth = (
-                        (Math.toDegrees(orient[0].toDouble()) + 360.0) % 360.0
-                        ).toFloat()
 
                 hasHeading = true
 
@@ -262,5 +274,7 @@ class ImuRecorder(
         }
     }
 
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+        if (sensor?.type == Sensor.TYPE_ROTATION_VECTOR) onAccuracy(accuracy)
+    }
 }
