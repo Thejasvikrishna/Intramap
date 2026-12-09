@@ -33,8 +33,9 @@ android {
 
     buildTypes {
         release {
+            // R8 code shrinking, resource shrinking and optimization for release builds.
             optimization {
-                enable = false
+                enable = true
             }
         }
     }

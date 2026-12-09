@@ -35,6 +35,7 @@ class LocalizationLabEngine(
 ) {
     private val random = Random(seed)
     private val nodes = building.nodes.associateBy { it.nodeId }
+    private val floorsById = building.floors.associateBy { it.floorId }
 
     private val availableEdges = building.edges.filter {
         it.isAvailable &&
@@ -47,6 +48,40 @@ class LocalizationLabEngine(
     private var cloud = emptyList<LabParticle>()
     private var distanceSinceCorrectionM = 0.0
     private var activeComponent = -1
+
+    private class Segment(
+        val ax: Double,
+        val ay: Double,
+        val bx: Double,
+        val by: Double,
+        val component: Int
+    )
+
+    private class Spot(val x: Double, val y: Double, val component: Int)
+
+    // Precomputed once: validPoint() runs thousands of times per step.
+    private val segmentsByFloor: Map<String, List<Segment>> by lazy {
+        availableEdges.mapNotNull { edge ->
+            val a = nodes.getValue(edge.sourceNodeId)
+            val b = nodes.getValue(edge.destinationNodeId)
+
+            if (a.floorId != b.floorId) {
+                null
+            } else {
+                a.floorId to Segment(
+                    a.x.toDouble(), a.y.toDouble(),
+                    b.x.toDouble(), b.y.toDouble(),
+                    components.getValue(a.nodeId)
+                )
+            }
+        }.groupBy({ it.first }, { it.second })
+    }
+
+    private val spotsByFloor: Map<String, List<Spot>> by lazy {
+        building.nodes.groupBy({ it.floorId }) {
+            Spot(it.x.toDouble(), it.y.toDouble(), components.getValue(it.nodeId))
+        }
+    }
 
     init {
         require(particleCount >= 20)
@@ -115,7 +150,7 @@ class LocalizationLabEngine(
     ): LabUpdate {
         require(x.isFinite() && y.isFinite())
 
-        val floor = building.floors.firstOrNull { it.floorId == floorId }
+        val floor = floorsById[floorId]
             ?: return LabUpdate(false, "Rejected: unknown floor.")
 
         if (x < 0.0 || y < 0.0 ||
@@ -518,9 +553,7 @@ class LocalizationLabEngine(
         y: Double,
         floorId: String
     ): Boolean {
-        val floor = building.floors.firstOrNull {
-            it.floorId == floorId
-        } ?: return false
+        val floor = floorsById[floorId] ?: return false
 
         if (x < 0.0 || y < 0.0 ||
             x > floor.widthM.toDouble() ||
@@ -529,38 +562,36 @@ class LocalizationLabEngine(
             return false
         }
 
-        val onCorridor = availableEdges.any { edge ->
-            val a = nodes.getValue(edge.sourceNodeId)
-            val b = nodes.getValue(edge.destinationNodeId)
+        val component = activeComponent
+        val limit = corridorHalfWidthM
 
-            a.floorId == floorId &&
-                    b.floorId == floorId &&
-                    components[a.nodeId] == activeComponent &&
-                    segmentDistance(x, y, a, b) <= corridorHalfWidthM
+        segmentsByFloor[floorId]?.forEach { s ->
+            if (s.component == component &&
+                segmentDistance(x, y, s.ax, s.ay, s.bx, s.by) <= limit
+            ) {
+                return true
+            }
         }
 
-        if (onCorridor) return true
-
-        return building.nodes.any { node ->
-            node.floorId == floorId &&
-                    components[node.nodeId] == activeComponent &&
-                    hypot(
-                        x - node.x.toDouble(),
-                        y - node.y.toDouble()
-                    ) <= corridorHalfWidthM
+        spotsByFloor[floorId]?.forEach { n ->
+            if (n.component == component && hypot(x - n.x, y - n.y) <= limit) {
+                return true
+            }
         }
+
+        return false
     }
 
     private fun segmentDistance(
         x: Double,
         y: Double,
-        a: LocationNode,
-        b: LocationNode
+        ax: Double,
+        ay: Double,
+        bx: Double,
+        by: Double
     ): Double {
-        val ax = a.x.toDouble()
-        val ay = a.y.toDouble()
-        val dx = b.x.toDouble() - ax
-        val dy = b.y.toDouble() - ay
+        val dx = bx - ax
+        val dy = by - ay
         val lengthSquared = dx * dx + dy * dy
 
         val fraction = if (lengthSquared == 0.0) {
