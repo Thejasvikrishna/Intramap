@@ -33,8 +33,11 @@ object RouteProgress {
         return total
     }
 
-    fun fractionDone(remainingM: Double, totalM: Double): Float =
-        if (totalM <= 0.0) 0f else (1.0 - remainingM / totalM).coerceIn(0.0, 1.0).toFloat()
+    /** [totalM] accepts any number type because route distances are stored as Float. */
+    fun fractionDone(remainingM: Double, totalM: Number): Float {
+        val total = totalM.toDouble()
+        return if (total <= 0.0) 0f else (1.0 - remainingM / total).coerceIn(0.0, 1.0).toFloat()
+    }
 
     fun etaMinutes(remainingM: Double): Int =
         kotlin.math.ceil(remainingM / WALKING_SPEED_MPS / 60.0).toInt().coerceAtLeast(1)
