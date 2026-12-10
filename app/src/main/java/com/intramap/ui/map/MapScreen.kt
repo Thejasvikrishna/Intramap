@@ -32,6 +32,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.intramap.BuildConfig
+import com.intramap.data.local.DestinationPrefs
 import com.intramap.data.model.Building
 import com.intramap.data.model.LocationNode
 import com.intramap.domain.navigation.ProgressPoint
@@ -83,6 +84,10 @@ fun MapScreen(
     var bottomHeight by remember { mutableIntStateOf(0) }
     var running by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+    val appContext = LocalContext.current
+    val destinationPrefs = remember { DestinationPrefs(appContext) }
+    var favourites by remember(building.buildingId) { mutableStateOf(destinationPrefs.favourites(building.buildingId)) }
+    var recents by remember(building.buildingId) { mutableStateOf(destinationPrefs.recents(building.buildingId)) }
     val estimate = session.estimate
     val transfer = session.pendingFloorArrival
     val previewEntry = catalog.firstOrNull { it.selectionId == previewId }
@@ -230,6 +235,18 @@ fun MapScreen(
                 FilterChip(selected = session.stepFree,enabled = transfer == null,onClick = { session.updateAccessibilityPreference(!session.stepFree) },label = { Text("Step-free") },
                     colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface,selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer))
             }
+            if (query.isBlank() && transfer == null && session.route == null && preview == null) {
+                val savedEntries = favourites.mapNotNull { id -> catalog.firstOrNull { it.selectionId == id } }
+                val recentEntries = recents.filter { it !in favourites }.mapNotNull { id -> catalog.firstOrNull { it.selectionId == id } }
+                if (savedEntries.isNotEmpty() || recentEntries.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    savedEntries.forEach { entry -> key("fav-${entry.selectionId}") {
+                        SuggestionChip(onClick = { select(entry) },label = { Text("\u2605 ${entry.name}") },colors = SuggestionChipDefaults.suggestionChipColors(containerColor = MaterialTheme.colorScheme.surface))
+                    } }
+                    recentEntries.forEach { entry -> key("recent-${entry.selectionId}") {
+                        SuggestionChip(onClick = { select(entry) },label = { Text("Recent: ${entry.name}") },colors = SuggestionChipDefaults.suggestionChipColors(containerColor = MaterialTheme.colorScheme.surface))
+                    } }
+                }
+            }
         }
         Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp).heightIn(max = 200.dp).verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(6.dp)) {
             building.floors.sortedByDescending { it.floorNumber }.forEach { floor ->
@@ -271,9 +288,15 @@ fun MapScreen(
                     Text("Mapped ${preview.type.lowercase().replace('_',' ')}",style = MaterialTheme.typography.bodySmall)
                     if (previewEntry?.independentPlaceId != null) Text("Directions end at this place's mapped access point. Verify its entrance or sign.",style = MaterialTheme.typography.bodySmall)
                     Button(enabled = transfer == null && session.errors.isEmpty(),shape = RoundedCornerShape(24.dp),modifier = Modifier.fillMaxWidth(),onClick = {
+                        previewEntry?.let { recents = destinationPrefs.addRecent(building.buildingId,it.selectionId) }
                         session.pauseMotion(); routeSelectionId = previewEntry?.selectionId; session.setDestination(preview.nodeId); previewId = null
                         if (!session.ready) chooseStart()
                     }) { Text("Directions") }
+                    previewEntry?.let { entry ->
+                        TextButton(onClick = { favourites = destinationPrefs.toggleFavourite(building.buildingId,entry.selectionId) },modifier = Modifier.fillMaxWidth()) {
+                            Text(if (entry.selectionId in favourites) "Remove from favourites" else "Save to favourites")
+                        }
+                    }
                 } else if (session.route != null) {
                     if (routeEntry?.independentPlaceId != null) Text("Mapped access point for ${routeEntry.name}",style = MaterialTheme.typography.labelLarge)
                     Surface(shape = RoundedCornerShape(16.dp),color = MaterialTheme.colorScheme.primaryContainer,contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
