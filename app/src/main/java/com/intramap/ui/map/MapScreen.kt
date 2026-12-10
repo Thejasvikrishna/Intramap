@@ -18,11 +18,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -32,6 +34,8 @@ import coil.compose.AsyncImage
 import com.intramap.BuildConfig
 import com.intramap.data.model.Building
 import com.intramap.data.model.LocationNode
+import com.intramap.domain.navigation.ProgressPoint
+import com.intramap.domain.navigation.RouteProgress
 import com.intramap.domain.search.MapDestination
 import com.intramap.domain.search.destinationCatalog
 import com.intramap.navigation.NavigationSession
@@ -72,11 +76,13 @@ fun MapScreen(
     var confirmFloor by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
     var voice by rememberSaveable { mutableStateOf(false) }
+    var haptics by rememberSaveable { mutableStateOf(false) }
     var following by rememberSaveable { mutableStateOf(true) }
     var recenter by remember { mutableIntStateOf(0) }
     var topHeight by remember { mutableIntStateOf(0) }
     var bottomHeight by remember { mutableIntStateOf(0) }
     var running by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
     val estimate = session.estimate
     val transfer = session.pendingFloorArrival
     val previewEntry = catalog.firstOrNull { it.selectionId == previewId }
@@ -102,6 +108,11 @@ fun MapScreen(
         if (next.floorId != e.floorId) return null
         return hypot(e.x - next.x, e.y - next.y)
     }
+    fun routeLeftM(): Double? {
+        val e = session.estimate ?: return null
+        val points = session.routeNodes.map { ProgressPoint(it.floorId, it.x.toDouble(), it.y.toDouble()) }
+        return RouteProgress.remainingMeters(points, session.nextIndex, e.x, e.y, e.floorId)
+    }
     fun chooseStart() {
         session.pauseMotion()
         startSelectionId = catalog.firstOrNull { it.anchorNodeId == session.selectedStartId }?.selectionId
@@ -123,6 +134,9 @@ fun MapScreen(
     }
     LaunchedEffect(estimate?.floorId) { estimate?.let { floorId = it.floorId } }
     LaunchedEffect(paused) { if (paused) session.pauseMotion() }
+    LaunchedEffect(guidance) {
+        if (haptics && session.route != null && !paused && !session.arrived) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
     LaunchedEffect(pendingArPose) {
         pendingArPose?.let {
             if (session.pendingFloorArrival == null) session.applyReferencePose(it.floorId,it.x,it.y,it.headingDeg)
@@ -265,7 +279,13 @@ fun MapScreen(
                     Surface(shape = RoundedCornerShape(16.dp),color = MaterialTheme.colorScheme.primaryContainer,contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
                         Text(guidance,Modifier.fillMaxWidth().padding(14.dp),style = MaterialTheme.typography.titleMedium)
                     }
-                    Text("%.0f m mapped walking distance · transfers excluded".format(session.route!!.totalDistance),style = MaterialTheme.typography.bodySmall)
+                    val total = session.route!!.totalDistance
+                    val left = if (session.arrived) 0.0 else routeLeftM()
+                    if (left != null) {
+                        LinearProgressIndicator(progress = { RouteProgress.fractionDone(left,total) },modifier = Modifier.fillMaxWidth())
+                        Text(if (session.arrived) "Arrived" else "%.0f m left · about %d min".format(left,RouteProgress.etaMinutes(left)),style = MaterialTheme.typography.labelLarge)
+                    }
+                    Text("%.0f m mapped walking distance · transfers excluded".format(total),style = MaterialTheme.typography.bodySmall)
                 } else Text(if (session.ready) "Search for a room or shop, or tap a mapped place." else "Confirm your position or scan an AR reference to get directions.",style = MaterialTheme.typography.bodyMedium)
                 if (!session.ready && preview == null) Button(enabled = session.errors.isEmpty() && transfer == null,onClick = { chooseStart() },modifier = Modifier.fillMaxWidth()) { Text("Set my location") }
                 if (session.ready && (expanded || transfer != null || session.transitionTarget != null)) FloorChangeControls(session,
@@ -278,6 +298,7 @@ fun MapScreen(
                     Text(session.status,style = MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = voice,onClick = { voice = !voice },label = { Text("Voice guidance") })
+                        FilterChip(selected = haptics,onClick = { haptics = !haptics },label = { Text("Haptic cues") })
                         TextButton(onClick = { options = true }) { Text("Navigation tools",color = accent) }
                     }
                 }
