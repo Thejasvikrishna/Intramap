@@ -293,8 +293,11 @@ fun MapScreen(
                         if (!session.ready) chooseStart()
                     }) { Text("Directions") }
                     previewEntry?.let { entry ->
-                        TextButton(onClick = { favourites = destinationPrefs.toggleFavourite(building.buildingId,entry.selectionId) },modifier = Modifier.fillMaxWidth()) {
-                            Text(if (entry.selectionId in favourites) "Remove from favourites" else "Save to favourites")
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { favourites = destinationPrefs.toggleFavourite(building.buildingId,entry.selectionId) },modifier = Modifier.weight(1f)) {
+                                Text(if (entry.selectionId in favourites) "Remove favourite" else "Save favourite")
+                            }
+                            TextButton(onClick = { shareDestination(appContext,building.buildingName,entry.name,floorLabel(entry.floorId)) },modifier = Modifier.weight(1f)) { Text("Share place") }
                         }
                     }
                 } else if (session.route != null) {
