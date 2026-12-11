@@ -98,6 +98,7 @@ fun MapScreen(
     var truthPicking by remember { mutableStateOf(false) }
     var truthSelectionId by remember { mutableStateOf<String?>(null) }
     var summaryText by remember { mutableStateOf<String?>(null) }
+    var reportEntry by remember { mutableStateOf<MapDestination?>(null) }
     val estimate = session.estimate
     val transfer = session.pendingFloorArrival
     val previewEntry = catalog.firstOrNull { it.selectionId == previewId }
@@ -107,7 +108,7 @@ fun MapScreen(
     val selected = preview ?: routeDestination
     val floorName = building.floors.firstOrNull { it.floorId == floorId }?.floorName.orEmpty()
     val density = LocalDensity.current
-    val paused = pickingStart || scanning || options || confirmFloor || confirmExit || pointChoicesId != null || truthPicking || summaryText != null
+    val paused = pickingStart || scanning || options || confirmFloor || confirmExit || pointChoicesId != null || truthPicking || summaryText != null || reportEntry != null
     val maxSheet = (LocalConfiguration.current.screenHeightDp * if (expanded) 0.60f else 0.36f).dp
     val guidance = if (session.arrived && routeEntry?.independentPlaceId != null) "Estimated arrival near ${routeEntry.name}. Verify the entrance or sign." else session.instruction
     fun floorLabel(id: String) = building.floors.firstOrNull { it.floorId == id }?.floorName ?: id
@@ -200,6 +201,10 @@ fun MapScreen(
             scanning = false
         })
         return
+    }
+    reportEntry?.let { entry ->
+        PlaceReportDialog(buildingKey = building.buildingId,buildingName = building.buildingName,nodeKey = entry.anchorNodeId,
+            placeName = entry.name,floorName = floorLabel(entry.floorId),onDismiss = { reportEntry = null })
     }
     if (pointChoicesId != null) AlertDialog(onDismissRequest = { pointChoicesId = null },title = { Text("Choose a place") },
         text = { Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
@@ -376,7 +381,7 @@ fun MapScreen(
                                 Text(if (entry.selectionId in favourites) "\u2605 Saved" else "Save")
                             }
                             TextButton(onClick = { shareDestination(appContext,building.buildingName,entry.name,floorLabel(entry.floorId)) },modifier = Modifier.weight(1f),contentPadding = PaddingValues(4.dp)) { Text("Share") }
-                            TextButton(onClick = { reportPlaceIssue(appContext,building.buildingName,entry.name,floorLabel(entry.floorId)) },modifier = Modifier.weight(1f),contentPadding = PaddingValues(4.dp)) { Text("Report") }
+                            TextButton(onClick = { session.pauseMotion(); reportEntry = entry },modifier = Modifier.weight(1f),contentPadding = PaddingValues(4.dp)) { Text("Report") }
                         }
                     }
                 } else if (session.route != null) {
