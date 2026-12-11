@@ -8,7 +8,7 @@ Reads the session logs exported from the app (Tools > Export research files) and
   <out>_report.png    error distribution, error per mark, and estimate spread over time
 and prints a text summary. Ground truth comes only from the marks you made in the app.
 """
-import argparse, csv, json, math, statistics, sys
+import argparse, csv, json, math, re, statistics, sys
 
 
 def load(path):
@@ -48,23 +48,33 @@ def percentile(sorted_values, p):
     return sorted_values[rank - 1]
 
 
+SCAN_ACCEPTED = re.compile(r"^Camera observation accepted: (.*?)\. Fixed ")
+
+
 def ambiguity_outcomes(events):
     """For each ambiguity event, find the next accepted scan and compare estimate spread before and after it."""
     estimates = [(float(e["t"]), float(e["spread"])) for e in events
                  if e.get("type") == "estimate" and isinstance(e.get("spread"), (int, float)) and "t" in e]
-    scans = [float(e["t"]) for e in events if e.get("type") == "status" and "t" in e
-             and str(e.get("text", "")).startswith("Camera observation accepted")]
+    scans = []
+    for e in events:
+        match = SCAN_ACCEPTED.match(str(e.get("text", ""))) if e.get("type") == "status" and "t" in e else None
+        if match:
+            scans.append((float(e["t"]), match.group(1).strip()))
     results = []
     for e in events:
         if e.get("type") != "ambiguity" or "t" not in e:
             continue
         t0 = float(e["t"])
-        next_scan = next((t for t in scans if t >= t0), None)
+        hit = next(((t, name) for t, name in scans if t >= t0), None)
+        next_scan = hit[0] if hit else None
+        scanned = hit[1] if hit else None
         before = [sp for t, sp in estimates if t <= t0]
         after = [sp for t, sp in estimates if next_scan is not None and next_scan < t <= next_scan + 10000]
         results.append({
             "t_s": t0 / 1000.0, "hypotheses": e.get("hypotheses"), "suggested": e.get("suggested"),
             "gain_bits": e.get("gainBits"), "scan_followed": next_scan is not None,
+            "scanned": scanned,
+            "took_suggestion": bool(scanned and e.get("suggested") and scanned.lower() == str(e["suggested"]).lower()),
             "spread_before": before[-1] if before else None, "spread_after": after[0] if after else None,
         })
     return results
@@ -98,6 +108,8 @@ def summarize(rows, events_by_session):
         measurable = [r for r in followed if r["spread_before"] is not None and r["spread_after"] is not None]
         out.append(f"Ambiguity events: {len(amb)}; followed by an accepted scan: {len(followed)}; "
                    f"spread dropped after the scan: {len(improved)} of {len(measurable)} measurable")
+        took = [r for r in followed if r["took_suggestion"]]
+        out.append(f"Scans that matched the suggested sign: {len(took)} of {len(followed)}")
     return "\n".join(out), errors
 
 
