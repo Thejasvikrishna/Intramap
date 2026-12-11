@@ -37,6 +37,7 @@ import com.intramap.data.model.Building
 import com.intramap.data.model.LocationNode
 import com.intramap.domain.navigation.ProgressPoint
 import com.intramap.domain.navigation.RouteProgress
+import com.intramap.domain.navigation.nearestExitNodeId
 import com.intramap.domain.search.MapDestination
 import com.intramap.domain.search.destinationCatalog
 import com.intramap.navigation.NavigationSession
@@ -146,6 +147,15 @@ fun MapScreen(
             else -> { previewId = "node:${node.nodeId}"; floorId = node.floorId; following = false; query = "" }
         }
     }
+    fun routeToNearestExit() {
+        val e = session.estimate ?: return
+        val exitId = nearestExitNodeId(building.nodes, building.floors, e.floorId, e.x, e.y) ?: return
+        session.pauseMotion()
+        previewId = null
+        routeSelectionId = catalog.firstOrNull { it.anchorNodeId == exitId }?.selectionId
+        session.setDestination(exitId)
+        if (researchOn) research.log("route_requested","destination" to "nearest exit","node" to exitId)
+    }
     LaunchedEffect(estimate?.floorId) { estimate?.let { floorId = it.floorId } }
     LaunchedEffect(paused) { if (paused) session.pauseMotion() }
     LaunchedEffect(researchOn,building.buildingId) { if (researchOn) research.startSession(building.buildingId) else research.close() }
@@ -253,6 +263,7 @@ fun MapScreen(
             Text(session.status,style = MaterialTheme.typography.bodySmall)
             if (BuildConfig.DEBUG) Text("Movement sensors: ${if (running) "running" else "paused"}",style = MaterialTheme.typography.bodySmall)
             estimate?.let { Text("Position accuracy: about %.0f m".format(it.spreadM),style = MaterialTheme.typography.bodySmall) }
+            TextButton(enabled = estimate != null && transfer == null && session.errors.isEmpty(),onClick = { options = false; routeToNearestExit() }) { Text("Route to nearest entrance / exit") }
             TextButton(enabled = session.route != null && !session.arrived && transfer == null,onClick = { options = false; guiding = true }) { Text("Camera guidance (arrow view)") }
             TextButton(enabled = versionId != null && transfer == null,onClick = { options = false; onOpenArPositioning() }) { Text("Scan AR reference for position") }
             TextButton(enabled = session.ready && transfer == null,onClick = { options = false; scanning = true }) { Text("Scan a mapped sign") }
