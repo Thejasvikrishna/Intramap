@@ -129,6 +129,12 @@ fun MapScreen(
         val points = session.routeNodes.map { ProgressPoint(it.floorId, it.x.toDouble(), it.y.toDouble()) }
         return RouteProgress.remainingMeters(points, session.nextIndex, e.x, e.y, e.floorId)
     }
+    fun cloudSnapshot(): String {
+        val all = session.particles
+        if (all.isEmpty()) return ""
+        val stride = (all.size / 60).coerceAtLeast(1)
+        return all.filterIndexed { index, _ -> index % stride == 0 }.joinToString(";") { "%.2f,%.2f".format(Locale.US, it.x.toDouble(), it.y.toDouble()) }
+    }
     fun chooseStart() {
         session.pauseMotion()
         startSelectionId = catalog.firstOrNull { it.anchorNodeId == session.selectedStartId }?.selectionId
@@ -169,7 +175,8 @@ fun MapScreen(
     DisposableEffect(Unit) { onDispose { research.close() } }
     LaunchedEffect(estimate) {
         val e = estimate
-        if (researchOn && e != null) research.log("estimate","floor" to e.floorId,"x" to e.x,"y" to e.y,"spread" to e.spreadM)
+        if (researchOn && e != null) research.log("estimate","floor" to e.floorId,"x" to e.x,"y" to e.y,"spread" to e.spreadM,
+            "ess" to e.effectiveSampleSize,"particles" to session.particles.size)
     }
     LaunchedEffect(session.status) { if (researchOn) research.log("status","text" to session.status) }
     LaunchedEffect(guidance) {
@@ -244,7 +251,7 @@ fun MapScreen(
             val e = estimate
             if (entry != null && node != null && e != null) {
                 research.log("ground_truth","place" to entry.name,"floor" to node.floorId,"x" to node.x.toDouble(),"y" to node.y.toDouble(),
-                    "estFloor" to e.floorId,"estX" to e.x,"estY" to e.y,"spread" to e.spreadM)
+                    "estFloor" to e.floorId,"estX" to e.x,"estY" to e.y,"spread" to e.spreadM,"cloud" to cloudSnapshot())
             }
             truthPicking = false
         }) { Text("Record") } },dismissButton = { TextButton(onClick = { truthPicking = false }) { Text("Cancel") } })
