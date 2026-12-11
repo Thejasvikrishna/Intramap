@@ -42,6 +42,7 @@ import com.intramap.domain.search.destinationCatalog
 import com.intramap.navigation.NavigationSession
 import com.intramap.research.ResearchLogger
 import com.intramap.research.SessionEvaluator
+import com.intramap.research.batteryPercent
 import com.intramap.sensors.HeadingMath
 import com.intramap.ui.navigation.ArPoseResult
 import com.intramap.ui.navigation.CameraGuidanceOverlay
@@ -49,6 +50,7 @@ import com.intramap.ui.navigation.FloorChangeControls
 import com.intramap.ui.navigation.HeadingState
 import com.intramap.ui.navigation.NavigationMotionControls
 import com.intramap.ui.vision.LandmarkScannerScreen
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.hypot
 
@@ -147,6 +149,12 @@ fun MapScreen(
     LaunchedEffect(estimate?.floorId) { estimate?.let { floorId = it.floorId } }
     LaunchedEffect(paused) { if (paused) session.pauseMotion() }
     LaunchedEffect(researchOn,building.buildingId) { if (researchOn) research.startSession(building.buildingId) else research.close() }
+    LaunchedEffect(researchOn) {
+        while (researchOn) {
+            research.log("battery","percent" to batteryPercent(appContext))
+            delay(30_000)
+        }
+    }
     DisposableEffect(Unit) { onDispose { research.close() } }
     LaunchedEffect(estimate) {
         val e = estimate
@@ -158,7 +166,10 @@ fun MapScreen(
     }
     LaunchedEffect(pendingArPose) {
         pendingArPose?.let {
-            if (session.pendingFloorArrival == null) session.applyReferencePose(it.floorId,it.x,it.y,it.headingDeg)
+            if (session.pendingFloorArrival == null) {
+                if (researchOn) research.log("ar_pose","floor" to it.floorId,"x" to it.x,"y" to it.y,"heading" to it.headingDeg)
+                session.applyReferencePose(it.floorId,it.x,it.y,it.headingDeg)
+            }
             onArPoseConsumed()
         }
     }
@@ -170,7 +181,12 @@ fun MapScreen(
     BackHandler(enabled = guiding) { guiding = false }
     if (scanning) {
         LandmarkScannerScreen(building = building,onBack = { scanning = false },onUseObservation = {
-            if (session.pendingFloorArrival == null) session.applyObservation(it)
+            if (session.pendingFloorArrival == null) {
+                val started = System.nanoTime()
+                if (researchOn) research.log("observation","detail" to it.toString())
+                session.applyObservation(it)
+                if (researchOn) research.log("decision","status" to session.status,"applyMs" to (System.nanoTime() - started) / 1_000_000.0)
+            }
             scanning = false
         })
         return
@@ -192,7 +208,10 @@ fun MapScreen(
                 }
             }
         } },confirmButton = { TextButton(enabled = catalog.any { it.selectionId == startSelectionId } && session.errors.isEmpty() && transfer == null,onClick = {
-            catalog.firstOrNull { it.selectionId == startSelectionId }?.let { session.chooseStart(it.anchorNodeId); session.confirmStart() }
+            catalog.firstOrNull { it.selectionId == startSelectionId }?.let {
+                if (researchOn) research.log("start_confirmed","place" to it.name,"node" to it.anchorNodeId)
+                session.chooseStart(it.anchorNodeId); session.confirmStart()
+            }
             pickingStart = false; following = true; recenter++
         }) { Text("I am here") } },dismissButton = { TextButton(onClick = { pickingStart = false }) { Text("Cancel") } })
     if (truthPicking) AlertDialog(onDismissRequest = { truthPicking = false },title = { Text("Mark ground truth") },
@@ -336,6 +355,7 @@ fun MapScreen(
                     if (previewEntry?.independentPlaceId != null) Text("Directions end at this place's mapped access point. Verify its entrance or sign.",style = MaterialTheme.typography.bodySmall)
                     Button(enabled = transfer == null && session.errors.isEmpty(),shape = RoundedCornerShape(24.dp),modifier = Modifier.fillMaxWidth(),onClick = {
                         previewEntry?.let { recents = destinationPrefs.addRecent(building.buildingId,it.selectionId) }
+                        if (researchOn) research.log("route_requested","destination" to preview.name)
                         session.pauseMotion(); routeSelectionId = previewEntry?.selectionId; session.setDestination(preview.nodeId); previewId = null
                         if (!session.ready) chooseStart()
                     }) { Text("Directions") }
@@ -366,7 +386,11 @@ fun MapScreen(
                     onConfirmArrival = { session.pauseMotion(); confirmFloor = true },onCorrectLocation = { if (transfer == null) chooseStart() })
                 if (session.ready && session.route != null && !session.arrived && transfer == null) key(session.motionEpoch) {
                     NavigationMotionControls(enabled = !paused && session.transitionTarget == null,
-                        onStep = { length,heading -> if (researchOn) research.log("step","len" to length,"heading" to heading); session.walk(length,heading) },
+                        onStep = { length,heading ->
+                            val started = System.nanoTime()
+                            session.walk(length,heading)
+                            if (researchOn) research.log("step","len" to length,"heading" to heading,"ms" to (System.nanoTime() - started) / 1_000_000.0)
+                        },
                         onRunningChanged = { running = it },routeBearingDeg = { routeBearingNow() },headingState = headingState)
                 }
                 if (expanded) {
