@@ -40,6 +40,11 @@ import com.intramap.domain.navigation.RouteProgress
 import com.intramap.domain.navigation.nearestExitNodeId
 import com.intramap.domain.search.MapDestination
 import com.intramap.domain.search.destinationCatalog
+import com.intramap.localization.ambiguity.AmbiguityDetector
+import com.intramap.localization.ambiguity.AmbiguityReport
+import com.intramap.localization.ambiguity.CloudPoint
+import com.intramap.localization.ambiguity.LandmarkCandidate
+import com.intramap.localization.ambiguity.ObservationPlanner
 import com.intramap.navigation.NavigationSession
 import com.intramap.research.ResearchLogger
 import com.intramap.research.SessionEvaluator
@@ -101,6 +106,19 @@ fun MapScreen(
     var reportEntry by remember { mutableStateOf<MapDestination?>(null) }
     val estimate = session.estimate
     val transfer = session.pendingFloorArrival
+    val ambiguity = remember(session.particles,estimate?.floorId) {
+        if (!session.ready || estimate == null) AmbiguityReport.NONE
+        else AmbiguityDetector.analyze(session.particles.map { CloudPoint(it.x.toDouble(),it.y.toDouble()) })
+    }
+    val observationPlan = remember(ambiguity) {
+        val e = session.estimate
+        if (!ambiguity.ambiguous || e == null) null
+        else ObservationPlanner.plan(
+            ambiguity.hypotheses,
+            building.nodes.filter { it.type != "JUNCTION" && it.floorId == e.floorId }.map { LandmarkCandidate(it.nodeId,it.name,it.x.toDouble(),it.y.toDouble()) },
+            e.x,e.y
+        )
+    }
     val previewEntry = catalog.firstOrNull { it.selectionId == previewId }
     val preview = previewEntry?.previewNode(building) ?: building.nodes.firstOrNull { it.nodeId == previewId || "node:${it.nodeId}" == previewId }
     val routeEntry = catalog.firstOrNull { it.selectionId == routeSelectionId && it.anchorNodeId == session.destinationId }
@@ -177,6 +195,11 @@ fun MapScreen(
         val e = estimate
         if (researchOn && e != null) research.log("estimate","floor" to e.floorId,"x" to e.x,"y" to e.y,"spread" to e.spreadM,
             "ess" to e.effectiveSampleSize,"particles" to session.particles.size)
+    }
+    LaunchedEffect(ambiguity.ambiguous) {
+        if (researchOn && ambiguity.ambiguous) research.log("ambiguity","hypotheses" to ambiguity.hypotheses.size,
+            "masses" to ambiguity.hypotheses.joinToString(";") { "%.2f".format(Locale.US,it.mass) },
+            "separationM" to ambiguity.separationM,"suggested" to observationPlan?.landmark?.name,"gainBits" to observationPlan?.informationGainBits)
     }
     LaunchedEffect(session.status) { if (researchOn) research.log("status","text" to session.status) }
     LaunchedEffect(guidance) {
@@ -404,6 +427,7 @@ fun MapScreen(
                     }
                     Text("%.0f m mapped walking distance · transfers excluded".format(total),style = MaterialTheme.typography.bodySmall)
                 } else Text(if (session.ready) "Search for a room or shop, or tap a mapped place." else "Confirm your position or scan an AR reference to get directions.",style = MaterialTheme.typography.bodyMedium)
+                if (ambiguity.ambiguous && transfer == null && preview == null) AmbiguityHint(ambiguity,observationPlan,enabled = session.ready,onScan = { session.pauseMotion(); scanning = true })
                 if (!session.ready && preview == null) Button(enabled = session.errors.isEmpty() && transfer == null,onClick = { chooseStart() },modifier = Modifier.fillMaxWidth()) { Text("Set my location") }
                 if (session.ready && (expanded || transfer != null || session.transitionTarget != null)) FloorChangeControls(session,
                     onConfirmArrival = { session.pauseMotion(); confirmFloor = true },onCorrectLocation = { if (transfer == null) chooseStart() })
