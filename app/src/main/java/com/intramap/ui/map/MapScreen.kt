@@ -391,7 +391,8 @@ fun MapScreen(
                             session.walk(length,heading)
                             if (researchOn) research.log("step","len" to length,"heading" to heading,"ms" to (System.nanoTime() - started) / 1_000_000.0)
                         },
-                        onRunningChanged = { running = it },routeBearingDeg = { routeBearingNow() },headingState = headingState)
+                        onRunningChanged = { running = it },routeBearingDeg = { routeBearingNow() },headingState = headingState,
+                        sensorLogFile = { if (researchOn) research.newSensorFile() else null })
                 }
                 if (expanded) {
                     if (session.ready) Text("Estimated position, not a verified live fix. Scan a mapped reference if uncertain.",style = MaterialTheme.typography.bodySmall)
