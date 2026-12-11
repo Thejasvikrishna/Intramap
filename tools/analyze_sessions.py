@@ -5,7 +5,7 @@ Usage: python tools/analyze_sessions.py SESSION.jsonl [SESSION2.jsonl ...] [--ou
 
 Reads the session logs exported from the app (Tools > Export research files) and writes:
   <out>_summary.csv   one row per ground-truth mark
-  <out>_report.png    error distribution and error over time
+  <out>_report.png    error distribution, error per mark, and estimate spread over time
 and prints a text summary. Ground truth comes only from the marks you made in the app.
 """
 import argparse, csv, json, math, statistics, sys
@@ -99,7 +99,7 @@ def main():
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, (left, right) = plt.subplots(1, 2, figsize=(11, 4))
+    fig, (left, right, bottom) = plt.subplots(1, 3, figsize=(16, 4))
     share = [(i + 1) / len(errors) for i in range(len(errors))]
     left.step(errors, share, where="post")
     left.set_xlabel("Position error (m)")
@@ -113,6 +113,24 @@ def main():
     right.set_ylabel("Position error (m)")
     right.set_title("Error at each ground-truth mark")
     right.grid(alpha=0.3)
+
+    for name, evs in events_by_session.items():
+        pts = [(float(e["t"]) / 1000.0, float(e["spread"])) for e in evs
+               if e.get("type") == "estimate" and isinstance(e.get("spread"), (int, float)) and "t" in e]
+        if pts:
+            bottom.plot([p[0] for p in pts], [p[1] for p in pts], label=name.split("/")[-1])
+        for e in evs:
+            text = str(e.get("text", "")) if e.get("type") == "status" else ""
+            if text.startswith("Camera observation accepted"):
+                bottom.axvline(float(e["t"]) / 1000.0, color="green", alpha=0.4)
+            elif text.startswith("Rejected"):
+                bottom.axvline(float(e["t"]) / 1000.0, color="red", alpha=0.4)
+    bottom.set_xlabel("Time into session (s)")
+    bottom.set_ylabel("Estimate spread (m)")
+    bottom.set_title("Estimate spread (green: scan accepted, red: rejected)")
+    bottom.grid(alpha=0.3)
+    if bottom.get_legend_handles_labels()[0]:
+        bottom.legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(f"{args.out}_report.png", dpi=150)
     return 0
