@@ -40,6 +40,8 @@ import com.intramap.domain.navigation.RouteProgress
 import com.intramap.domain.search.MapDestination
 import com.intramap.domain.search.destinationCatalog
 import com.intramap.navigation.NavigationSession
+import com.intramap.research.ResearchLogger
+import com.intramap.research.SessionEvaluator
 import com.intramap.sensors.HeadingMath
 import com.intramap.ui.navigation.ArPoseResult
 import com.intramap.ui.navigation.CameraGuidanceOverlay
@@ -88,6 +90,11 @@ fun MapScreen(
     val destinationPrefs = remember { DestinationPrefs(appContext) }
     var favourites by remember(building.buildingId) { mutableStateOf(destinationPrefs.favourites(building.buildingId)) }
     var recents by remember(building.buildingId) { mutableStateOf(destinationPrefs.recents(building.buildingId)) }
+    val research = remember { ResearchLogger(appContext) }
+    var researchOn by remember { mutableStateOf(research.enabled) }
+    var truthPicking by remember { mutableStateOf(false) }
+    var truthSelectionId by remember { mutableStateOf<String?>(null) }
+    var summaryText by remember { mutableStateOf<String?>(null) }
     val estimate = session.estimate
     val transfer = session.pendingFloorArrival
     val previewEntry = catalog.firstOrNull { it.selectionId == previewId }
@@ -97,7 +104,7 @@ fun MapScreen(
     val selected = preview ?: routeDestination
     val floorName = building.floors.firstOrNull { it.floorId == floorId }?.floorName.orEmpty()
     val density = LocalDensity.current
-    val paused = pickingStart || scanning || options || confirmFloor || confirmExit || pointChoicesId != null
+    val paused = pickingStart || scanning || options || confirmFloor || confirmExit || pointChoicesId != null || truthPicking || summaryText != null
     val maxSheet = (LocalConfiguration.current.screenHeightDp * if (expanded) 0.60f else 0.36f).dp
     val guidance = if (session.arrived && routeEntry?.independentPlaceId != null) "Estimated arrival near ${routeEntry.name}. Verify the entrance or sign." else session.instruction
     fun floorLabel(id: String) = building.floors.firstOrNull { it.floorId == id }?.floorName ?: id
@@ -139,6 +146,13 @@ fun MapScreen(
     }
     LaunchedEffect(estimate?.floorId) { estimate?.let { floorId = it.floorId } }
     LaunchedEffect(paused) { if (paused) session.pauseMotion() }
+    LaunchedEffect(researchOn,building.buildingId) { if (researchOn) research.startSession(building.buildingId) else research.close() }
+    DisposableEffect(Unit) { onDispose { research.close() } }
+    LaunchedEffect(estimate) {
+        val e = estimate
+        if (researchOn && e != null) research.log("estimate","floor" to e.floorId,"x" to e.x,"y" to e.y,"spread" to e.spreadM)
+    }
+    LaunchedEffect(session.status) { if (researchOn) research.log("status","text" to session.status) }
     LaunchedEffect(guidance) {
         if (haptics && session.route != null && !paused && !session.arrived) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     }
@@ -181,6 +195,31 @@ fun MapScreen(
             catalog.firstOrNull { it.selectionId == startSelectionId }?.let { session.chooseStart(it.anchorNodeId); session.confirmStart() }
             pickingStart = false; following = true; recenter++
         }) { Text("I am here") } },dismissButton = { TextButton(onClick = { pickingStart = false }) { Text("Cancel") } })
+    if (truthPicking) AlertDialog(onDismissRequest = { truthPicking = false },title = { Text("Mark ground truth") },
+        text = { Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+            Text("Choose the mapped place you are physically standing at right now. It is recorded as your true position, separate from the app's estimate.")
+            catalog.sortedBy { if (it.floorId == floorId) 0 else 1 }.forEach { entry ->
+                Row(Modifier.fillMaxWidth().clickable { truthSelectionId = entry.selectionId }.padding(vertical = 4.dp),verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(truthSelectionId == entry.selectionId,{ truthSelectionId = entry.selectionId })
+                    Column { Text(entry.name); Text(floorLabel(entry.floorId),style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+        } },confirmButton = { TextButton(enabled = estimate != null && catalog.any { it.selectionId == truthSelectionId },onClick = {
+            val entry = catalog.firstOrNull { it.selectionId == truthSelectionId }
+            val node = entry?.let { chosen -> building.nodes.firstOrNull { it.nodeId == chosen.anchorNodeId } }
+            val e = estimate
+            if (entry != null && node != null && e != null) {
+                research.log("ground_truth","place" to entry.name,"floor" to node.floorId,"x" to node.x.toDouble(),"y" to node.y.toDouble(),
+                    "estFloor" to e.floorId,"estX" to e.x,"estY" to e.y,"spread" to e.spreadM)
+            }
+            truthPicking = false
+        }) { Text("Record") } },dismissButton = { TextButton(onClick = { truthPicking = false }) { Text("Cancel") } })
+    summaryText?.let { text ->
+        AlertDialog(onDismissRequest = { summaryText = null },title = { Text("Session summary") },
+            text = { Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) { Text(text) } },
+            confirmButton = { TextButton(onClick = { shareText(appContext,"IntraMap session summary",text) }) { Text("Share") } },
+            dismissButton = { TextButton(onClick = { summaryText = null }) { Text("Close") } })
+    }
     if (confirmFloor && transfer != null) AlertDialog(onDismissRequest = { confirmFloor = false },title = { Text("Confirm floor arrival") },
         text = { Text("Confirm only after physically reaching ${transfer.name} on the destination floor. Tracking restarts there.") },
         confirmButton = { TextButton(onClick = { session.confirmTransition(); confirmFloor = false; following = true; recenter++ }) { Text("I have arrived") } },
@@ -201,6 +240,13 @@ fun MapScreen(
             TextButton(enabled = transfer == null,onClick = { options = false; chooseStart() }) { Text("Correct starting location") }
             TextButton(enabled = session.route != null && !session.arrived && transfer == null,onClick = { session.reportBlocked(); options = false }) { Text("Report next path blocked and reroute") }
             TextButton(enabled = session.blocked.isNotEmpty(),onClick = { session.clearBlocked(); options = false }) { Text("Clear local blocked paths") }
+            TextButton(onClick = { research.enabled = !researchOn; researchOn = research.enabled }) {
+                Text(if (researchOn) "Research logging: on (tap to stop)" else "Research logging: off (stores motion and position data on this phone)")
+            }
+            if (researchOn) {
+                TextButton(enabled = estimate != null && transfer == null,onClick = { options = false; truthSelectionId = null; truthPicking = true }) { Text("Mark ground truth here") }
+                TextButton(onClick = { options = false; summaryText = SessionEvaluator.summarize(research.currentLines()).toText() }) { Text("Session summary") }
+            }
             if (BuildConfig.DEBUG) TextButton(onClick = { options = false; onOpenDiagnostics() }) { Text("Diagnostics") }
             Spacer(Modifier.height(16.dp))
         }
@@ -293,11 +339,12 @@ fun MapScreen(
                         if (!session.ready) chooseStart()
                     }) { Text("Directions") }
                     previewEntry?.let { entry ->
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { favourites = destinationPrefs.toggleFavourite(building.buildingId,entry.selectionId) },modifier = Modifier.weight(1f)) {
-                                Text(if (entry.selectionId in favourites) "Remove favourite" else "Save favourite")
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { favourites = destinationPrefs.toggleFavourite(building.buildingId,entry.selectionId) },modifier = Modifier.weight(1f),contentPadding = PaddingValues(4.dp)) {
+                                Text(if (entry.selectionId in favourites) "\u2605 Saved" else "Save")
                             }
-                            TextButton(onClick = { shareDestination(appContext,building.buildingName,entry.name,floorLabel(entry.floorId)) },modifier = Modifier.weight(1f)) { Text("Share place") }
+                            TextButton(onClick = { shareDestination(appContext,building.buildingName,entry.name,floorLabel(entry.floorId)) },modifier = Modifier.weight(1f),contentPadding = PaddingValues(4.dp)) { Text("Share") }
+                            TextButton(onClick = { reportPlaceIssue(appContext,building.buildingName,entry.name,floorLabel(entry.floorId)) },modifier = Modifier.weight(1f),contentPadding = PaddingValues(4.dp)) { Text("Report") }
                         }
                     }
                 } else if (session.route != null) {
@@ -317,7 +364,9 @@ fun MapScreen(
                 if (session.ready && (expanded || transfer != null || session.transitionTarget != null)) FloorChangeControls(session,
                     onConfirmArrival = { session.pauseMotion(); confirmFloor = true },onCorrectLocation = { if (transfer == null) chooseStart() })
                 if (session.ready && session.route != null && !session.arrived && transfer == null) key(session.motionEpoch) {
-                    NavigationMotionControls(enabled = !paused && session.transitionTarget == null,onStep = session::walk,onRunningChanged = { running = it },routeBearingDeg = { routeBearingNow() },headingState = headingState)
+                    NavigationMotionControls(enabled = !paused && session.transitionTarget == null,
+                        onStep = { length,heading -> if (researchOn) research.log("step","len" to length,"heading" to heading); session.walk(length,heading) },
+                        onRunningChanged = { running = it },routeBearingDeg = { routeBearingNow() },headingState = headingState)
                 }
                 if (expanded) {
                     if (session.ready) Text("Estimated position, not a verified live fix. Scan a mapped reference if uncertain.",style = MaterialTheme.typography.bodySmall)
