@@ -38,10 +38,12 @@ data class SessionSummary(
         } else {
             appendLine("Ground-truth marks: $groundTruthMarks")
             floorAccuracy?.let { appendLine("Correct floor: %.0f%%".format(it * 100)) }
-            if (meanErrorM != null) {
+            if (meanErrorM != null && medianErrorM != null && p95ErrorM != null &&
+                within1 != null && within2 != null && within3 != null
+            ) {
                 appendLine("Position error, same-floor marks ($sameFloorMarks):")
                 appendLine("  mean %.2f m, median %.2f m, 95th percentile %.2f m".format(meanErrorM, medianErrorM, p95ErrorM))
-                appendLine("  within 1 m: %.0f%%, 2 m: %.0f%%, 3 m: %.0f%%".format(within1!! * 100, within2!! * 100, within3!! * 100))
+                appendLine("  within 1 m: %.0f%%, 2 m: %.0f%%, 3 m: %.0f%%".format(within1 * 100, within2 * 100, within3 * 100))
             }
         }
     }.trimEnd()
@@ -103,7 +105,7 @@ object SessionEvaluator {
             sameFloorMarks = sorted.size,
             floorAccuracy = if (marks > 0) floorCorrect.toDouble() / marks else null,
             meanErrorM = if (sorted.isNotEmpty()) sorted.average() else null,
-            medianErrorM = if (sorted.isNotEmpty()) percentile(sorted, 0.5) else null,
+            medianErrorM = if (sorted.isNotEmpty()) median(sorted) else null,
             p95ErrorM = if (sorted.isNotEmpty()) percentile(sorted, 0.95) else null,
             within1 = if (sorted.isNotEmpty()) share(1.0) else null,
             within2 = if (sorted.isNotEmpty()) share(2.0) else null,
@@ -112,6 +114,12 @@ object SessionEvaluator {
             observationsRejected = rejected,
             reroutes = reroutes
         )
+    }
+
+    /** Median of an already sorted list; the mean of the two middle values for an even count. */
+    internal fun median(sorted: List<Double>): Double {
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2.0
     }
 
     /** Nearest-rank percentile of an already sorted list. */
