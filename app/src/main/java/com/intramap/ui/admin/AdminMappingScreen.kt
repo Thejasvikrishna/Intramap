@@ -51,6 +51,7 @@ fun AdminMappingScreen(onBack: () -> Unit) {
     var reviewing by remember { mutableStateOf(false) }
     var managingPlaces by remember { mutableStateOf(false) }
     var arEnrolling by remember { mutableStateOf(false) }
+    var viewingReports by remember { mutableStateOf(false) }
     var refreshToken by remember { mutableIntStateOf(0) }
     var buildingSetupOpen by rememberSaveable { mutableStateOf(true) }
     var floorSetupOpen by rememberSaveable { mutableStateOf(true) }
@@ -107,6 +108,10 @@ fun AdminMappingScreen(onBack: () -> Unit) {
         ArReferenceEnrollmentScreen(client,requireNotNull(building),requireNotNull(version).id,floors,onBack = { arEnrolling = false })
         return
     }
+    if (viewingReports && client != null && building != null) {
+        PlaceReportsScreen(client,requireNotNull(building),onBack = { viewingReports = false })
+        return
+    }
     if (managingPlaces && client != null && building != null && version != null) {
         DraftPlaceManagementScreen(client,requireNotNull(building),requireNotNull(version).id,onBack = { managingPlaces = false; loadedFloor = null; refreshToken++ })
         return
@@ -153,6 +158,7 @@ fun AdminMappingScreen(onBack: () -> Unit) {
                     Button(enabled = !busy,onClick = { reviewing = true },modifier = Modifier.weight(1f)) { Text("Review and publish") }
                 }
                 OutlinedButton(enabled = !busy && floors.isNotEmpty(),onClick = { arEnrolling = true },modifier = Modifier.fillMaxWidth()) { Text("AR reference signs") }
+                OutlinedButton(enabled = !busy,onClick = { viewingReports = true },modifier = Modifier.fillMaxWidth()) { Text("Visitor reports") }
                 if (floors.isNotEmpty()) Text("Floors",style = MaterialTheme.typography.titleSmall)
                 Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     floors.forEach { floor -> FilterChip(selected = floorKey == floor.floorKey,enabled = !busy,onClick = { floorKey = floor.floorKey; floorName = floor.name; floorNumber = floor.floorNumber.toString(); loadedFloor = null; start = null; facing = null; end = null },label = { Text(floor.name) }) }
