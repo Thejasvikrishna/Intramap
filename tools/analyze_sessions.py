@@ -48,6 +48,28 @@ def percentile(sorted_values, p):
     return sorted_values[rank - 1]
 
 
+def ambiguity_outcomes(events):
+    """For each ambiguity event, find the next accepted scan and compare estimate spread before and after it."""
+    estimates = [(float(e["t"]), float(e["spread"])) for e in events
+                 if e.get("type") == "estimate" and isinstance(e.get("spread"), (int, float)) and "t" in e]
+    scans = [float(e["t"]) for e in events if e.get("type") == "status" and "t" in e
+             and str(e.get("text", "")).startswith("Camera observation accepted")]
+    results = []
+    for e in events:
+        if e.get("type") != "ambiguity" or "t" not in e:
+            continue
+        t0 = float(e["t"])
+        next_scan = next((t for t in scans if t >= t0), None)
+        before = [sp for t, sp in estimates if t <= t0]
+        after = [sp for t, sp in estimates if next_scan is not None and next_scan < t <= next_scan + 10000]
+        results.append({
+            "t_s": t0 / 1000.0, "hypotheses": e.get("hypotheses"), "suggested": e.get("suggested"),
+            "gain_bits": e.get("gainBits"), "scan_followed": next_scan is not None,
+            "spread_before": before[-1] if before else None, "spread_after": after[0] if after else None,
+        })
+    return results
+
+
 def summarize(rows, events_by_session):
     out = []
     errors = sorted(r["error_m"] for r in rows if r["error_m"] is not None)
@@ -68,6 +90,14 @@ def summarize(rows, events_by_session):
         battery = [e["percent"] for e in evs if e.get("type") == "battery" and isinstance(e.get("percent"), (int, float))]
         if len(battery) >= 2:
             out.append(f"{name}: battery {battery[0]}% to {battery[-1]}%")
+    amb = [r for evs in events_by_session.values() for r in ambiguity_outcomes(evs)]
+    if amb:
+        followed = [r for r in amb if r["scan_followed"]]
+        improved = [r for r in followed if r["spread_before"] is not None and r["spread_after"] is not None
+                    and r["spread_after"] < r["spread_before"]]
+        measurable = [r for r in followed if r["spread_before"] is not None and r["spread_after"] is not None]
+        out.append(f"Ambiguity events: {len(amb)}; followed by an accepted scan: {len(followed)}; "
+                   f"spread dropped after the scan: {len(improved)} of {len(measurable)} measurable")
     return "\n".join(out), errors
 
 
