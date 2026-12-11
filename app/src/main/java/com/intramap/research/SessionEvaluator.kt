@@ -24,12 +24,18 @@ data class SessionSummary(
     val within3: Double?,
     val observationsAccepted: Int,
     val observationsRejected: Int,
-    val reroutes: Int
+    val reroutes: Int,
+    val meanStepMs: Double? = null,
+    val maxStepMs: Double? = null,
+    val batteryStart: Int? = null,
+    val batteryEnd: Int? = null
 ) {
     fun toText(): String = buildString {
         appendLine("Duration: %.0f s".format(durationS))
         appendLine("Position estimates logged: $estimates")
         appendLine("Steps logged: $steps")
+        if (meanStepMs != null && maxStepMs != null) appendLine("Step processing: mean %.2f ms, max %.2f ms".format(meanStepMs, maxStepMs))
+        if (batteryStart != null && batteryEnd != null) appendLine("Battery: $batteryStart% to $batteryEnd%")
         appendLine("Camera observations accepted: $observationsAccepted, rejected: $observationsRejected")
         appendLine("Route recalculations: $reroutes")
         appendLine()
@@ -67,12 +73,18 @@ object SessionEvaluator {
         var marks = 0
         var floorCorrect = 0
         val errors = mutableListOf<Double>()
+        val stepMs = mutableListOf<Double>()
+        val battery = mutableListOf<Int>()
 
         for (event in events) {
             event.number("t")?.let { if (it > lastT) lastT = it }
             when (event.text("type")) {
                 "estimate" -> estimates++
-                "step" -> steps++
+                "step" -> {
+                    steps++
+                    event.number("ms")?.let { stepMs += it }
+                }
+                "battery" -> event.number("percent")?.let { battery += it.toInt() }
                 "status" -> {
                     val status = event.text("text").orEmpty()
                     when {
@@ -112,7 +124,11 @@ object SessionEvaluator {
             within3 = if (sorted.isNotEmpty()) share(3.0) else null,
             observationsAccepted = accepted,
             observationsRejected = rejected,
-            reroutes = reroutes
+            reroutes = reroutes,
+            meanStepMs = if (stepMs.isNotEmpty()) stepMs.average() else null,
+            maxStepMs = stepMs.maxOrNull(),
+            batteryStart = battery.firstOrNull(),
+            batteryEnd = battery.lastOrNull()
         )
     }
 

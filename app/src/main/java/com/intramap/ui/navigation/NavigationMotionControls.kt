@@ -21,6 +21,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.intramap.sensors.HeadingMath
 import com.intramap.sensors.ImuRecorder
+import java.io.File
 import kotlin.math.abs
 
 /**
@@ -35,6 +36,7 @@ import kotlin.math.abs
  * user walks the opposite way the trim is not applied and a warning is shown.
  *
  * When [headingState] is given, the calibrated heading is shared with camera guidance.
+ * When [sensorLogFile] returns a file, raw sensor rows for that tracking run are written to it.
  */
 @Composable
 fun NavigationMotionControls(
@@ -42,7 +44,8 @@ fun NavigationMotionControls(
     onStep: (Double, Double) -> Unit,
     onRunningChanged: (Boolean) -> Unit,
     routeBearingDeg: () -> Double? = { null },
-    headingState: HeadingState? = null
+    headingState: HeadingState? = null,
+    sensorLogFile: () -> File? = { null }
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -50,6 +53,7 @@ fun NavigationMotionControls(
     val currentOnRunning by rememberUpdatedState(onRunningChanged)
     val currentEnabled by rememberUpdatedState(enabled)
     val currentBearing by rememberUpdatedState(routeBearingDeg)
+    val currentSensorFile by rememberUpdatedState(sensorLogFile)
 
     var running by remember { mutableStateOf(false) }
     var calibrated by remember { mutableStateOf(false) }
@@ -132,7 +136,7 @@ fun NavigationMotionControls(
         lastStepNs = -1L
         awayCount = 0
         recorder.autoOrientation = true
-        running = recorder.start(null)
+        running = recorder.start(currentSensorFile())
         currentOnRunning(running)
         status = if (running) "Hold the phone in front of you as you walk."
         else recorder.lastError ?: "Sensors unavailable."

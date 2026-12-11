@@ -14,6 +14,7 @@ import java.io.FileWriter
 /**
  * Writes one JSON object per line to a file on this phone. Nothing is uploaded.
  * Logging is off by default and only runs after the user switches it on.
+ * Raw accelerometer, gyroscope and rotation data go to separate CSV files next to the session file.
  */
 class ResearchLogger(context: Context) {
     private val app = context.applicationContext
@@ -22,6 +23,7 @@ class ResearchLogger(context: Context) {
     private var file: File? = null
     private var writer: BufferedWriter? = null
     private var startedAt = 0L
+    private var sensorFileCount = 0
 
     var enabled: Boolean
         get() = prefs.getBoolean("enabled", false)
@@ -33,6 +35,7 @@ class ResearchLogger(context: Context) {
         dir.mkdirs()
         val created = File(dir, "session-${System.currentTimeMillis()}.jsonl")
         file = created
+        sensorFileCount = 0
         writer = BufferedWriter(FileWriter(created, true))
         startedAt = SystemClock.elapsedRealtime()
         writeLocked("session_start", listOf("building" to buildingId, "device" to Build.MODEL))
@@ -42,6 +45,18 @@ class ResearchLogger(context: Context) {
     fun log(type: String, vararg fields: Pair<String, Any?>) {
         if (writer == null) return
         writeLocked(type, fields.toList())
+    }
+
+    /** A new CSV file for one tracking run, or null when no session is active. */
+    @Synchronized
+    fun newSensorFile(): File? {
+        val session = file ?: return null
+        if (writer == null) return null
+        dir.mkdirs()
+        sensorFileCount++
+        val sensors = File(dir, "${session.nameWithoutExtension}-sensors-$sensorFileCount.csv")
+        writeLocked("sensor_file", listOf("name" to sensors.name))
+        return sensors
     }
 
     @Synchronized

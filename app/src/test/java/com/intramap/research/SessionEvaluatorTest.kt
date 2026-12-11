@@ -45,4 +45,18 @@ class SessionEvaluatorTest {
         assertEquals(0, s.groundTruthMarks)
         assertNull(s.meanErrorM)
     }
+
+    @Test
+    fun summarisesStepTimeAndBattery() {
+        val s = SessionEvaluator.summarize(listOf(
+            """{"t":0,"type":"battery","percent":80}""",
+            """{"t":100,"type":"step","len":0.7,"heading":0.0,"ms":1.0}""",
+            """{"t":200,"type":"step","len":0.7,"heading":0.0,"ms":3.0}""",
+            """{"t":300,"type":"battery","percent":79}"""
+        ))
+        assertEquals(2.0, s.meanStepMs!!, 1e-9)
+        assertEquals(3.0, s.maxStepMs!!, 1e-9)
+        assertEquals(80, s.batteryStart)
+        assertEquals(79, s.batteryEnd)
+    }
 }
