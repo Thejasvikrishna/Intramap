@@ -12,12 +12,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import com.intramap.data.repository.MapRepository
+import com.intramap.ui.theme.AccessibilityPrefs
 import com.intramap.ui.theme.IntramapTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        AccessibilityPrefs.load(applicationContext)
         val repo = MapRepository(applicationContext)
         setContent {
             val dark = isSystemInDarkTheme()
