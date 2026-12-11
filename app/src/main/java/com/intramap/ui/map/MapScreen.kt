@@ -240,6 +240,7 @@ fun MapScreen(
             TextButton(enabled = transfer == null,onClick = { options = false; chooseStart() }) { Text("Correct starting location") }
             TextButton(enabled = session.route != null && !session.arrived && transfer == null,onClick = { session.reportBlocked(); options = false }) { Text("Report next path blocked and reroute") }
             TextButton(enabled = session.blocked.isNotEmpty(),onClick = { session.clearBlocked(); options = false }) { Text("Clear local blocked paths") }
+            DisplayOptionButtons()
             TextButton(onClick = { research.enabled = !researchOn; researchOn = research.enabled }) {
                 Text(if (researchOn) "Research logging: on (tap to stop)" else "Research logging: off (stores motion and position data on this phone)")
             }
