@@ -4,6 +4,7 @@ import com.intramap.data.model.Building
 import com.intramap.data.model.Floor
 import com.intramap.data.model.LocationNode
 import com.intramap.vision.matchLandmarkText
+import com.intramap.vision.matchLandmarkTextAnyFloor
 import com.intramap.vision.normalizeSignText
 import org.junit.Assert.*
 import org.junit.Test
@@ -42,6 +43,22 @@ class LandmarkTextMatcherTest {
                 "OFFICE",
                 30f,
                 10f
+            ),
+            LocationNode(
+                "lab-short",
+                "F",
+                "Lab",
+                "LAB",
+                35f,
+                10f
+            ),
+            LocationNode(
+                "lab-computer",
+                "F",
+                "Computer Lab",
+                "LAB",
+                38f,
+                10f
             )
         ),
         edges = emptyList()
@@ -72,7 +89,7 @@ class LandmarkTextMatcherTest {
         assertTrue(
             matchLandmarkText(
                 building,
-                "LAB",
+                "LABORATORY",
                 "F"
             ).isEmpty()
         )
@@ -109,5 +126,29 @@ class LandmarkTextMatcherTest {
                 "G"
             ).isEmpty()
         )
+    }
+
+    @Test
+    fun prefersTheLongerNameWhenOneNameContainsAnother() {
+        val matches = matchLandmarkText(building, "COMPUTER LAB", "F")
+        assertEquals(listOf("lab-computer"), matches.map { it.nodeId })
+    }
+
+    @Test
+    fun toleratesOneOcrCharacterErrorInALongWord() {
+        val matches = matchLandmarkText(building, "LIBRAEY", "G")
+        assertEquals(listOf("library"), matches.map { it.nodeId })
+    }
+
+    @Test
+    fun neverGuessesRoomNumbers() {
+        assertTrue(matchLandmarkText(building, "AI LAB 102", "F").isEmpty())
+    }
+
+    @Test
+    fun searchesOtherFloorsWhenPreferredFloorHasNoMatch() {
+        val matches = matchLandmarkTextAnyFloor(building, "AI LAB 101", "G")
+        assertEquals(listOf("lab"), matches.map { it.nodeId })
+        assertEquals("F", matches.single().floorId)
     }
 }

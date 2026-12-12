@@ -2,11 +2,15 @@ package com.intramap.ui.vision
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -29,7 +33,19 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.intramap.data.model.Building
 import com.intramap.vision.CameraLandmarkObservation
-import com.intramap.vision.matchLandmarkText
+import com.intramap.vision.matchLandmarkTextAnyFloor
+import java.util.concurrent.Executors
+
+private const val MAX_OCR_SIDE = 2048
+
+private fun Bitmap.limitedTo(maxSide: Int): Bitmap {
+    val longest = maxOf(width, height)
+    if (longest <= maxSide) return this
+    val scale = maxSide.toFloat() / longest
+    val scaled = Bitmap.createScaledBitmap(this, (width * scale).toInt().coerceAtLeast(1), (height * scale).toInt().coerceAtLeast(1), true)
+    if (scaled !== this) recycle()
+    return scaled
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,6 +81,8 @@ fun LandmarkScannerScreen(
     val alive = remember { mutableStateOf(true) }
     val currentOnUse by rememberUpdatedState(onUseObservation)
     val recognizer = remember { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    val imageCapture = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build() }
+    val captureExecutor = remember { Executors.newSingleThreadExecutor() }
     val previewView = remember(context) {
         PreviewView(context).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
@@ -94,7 +112,7 @@ fun LandmarkScannerScreen(
     }
     DisposableEffect(recognizer) {
         alive.value = true
-        onDispose { alive.value = false; recognizer.close() }
+        onDispose { alive.value = false; recognizer.close(); captureExecutor.shutdown() }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         permissionGranted = it
@@ -116,7 +134,7 @@ fun LandmarkScannerScreen(
                             status = "No rear camera available."
                         } else {
                             preview.setSurfaceProvider(previewView.surfaceProvider)
-                            cameraProvider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview)
+                            cameraProvider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
                             cameraReady = true
                             status = "Preview ready. Frame a mapped sign."
                         }
@@ -124,7 +142,7 @@ fun LandmarkScannerScreen(
                 }
             }, ContextCompat.getMainExecutor(context))
         }
-        onDispose { disposed = true; provider?.unbind(preview) }
+        onDispose { disposed = true; provider?.unbind(preview, imageCapture) }
     }
 
     Scaffold(topBar = {
@@ -136,7 +154,7 @@ fun LandmarkScannerScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(if (onUseObservation == null) "Recognition only; no correction is submitted."
             else "A confirmed candidate is sent to the calling screen. That screen may accept or reject the correction.")
-            Text("Known current floor")
+            Text("Floor to check first (other floors are tried automatically)")
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 building.floors.forEach { floor ->
                     FilterChip(selected = floorId == floor.floorId, enabled = !busy && !submitted,
@@ -154,54 +172,75 @@ fun LandmarkScannerScreen(
             } else Button(onClick = { permission.launch(Manifest.permission.CAMERA) }) { Text("Allow camera") }
             Button(enabled = active && permissionGranted && cameraReady && !busy && !submitted,
                 onClick = {
-                    val bitmap = previewView.bitmap
-                    if (bitmap == null) status = "Preview not ready; try again shortly."
-                    else {
-                        busy = true
-                        val requestGeneration = generation
-                        val scannedFloor = floorId
-                        val timestamp = SystemClock.elapsedRealtime()
-                        try {
-                            recognizer.process(InputImage.fromBitmap(bitmap, 0))
-                                .addOnSuccessListener { result ->
-                                    if (alive.value && active && generation == requestGeneration) {
-                                        text = result.text
-                                        val candidates = matchLandmarkText(building = building, recognizedText = result.text, floorId = scannedFloor)
-                                        if (result.text.isBlank() || candidates.size != 1) {
-                                            clearCandidate()
-                                            status = when {
-                                                result.text.isBlank() -> "No readable text. Improve focus or lighting."
-                                                candidates.isEmpty() -> "No mapped sign matched."
-                                                else -> "Ambiguous text. Frame only one sign."
+                    busy = true
+                    val requestGeneration = generation
+                    val preferredFloor = floorId
+                    imageCapture.takePicture(captureExecutor, object : ImageCapture.OnImageCapturedCallback() {
+                        override fun onCaptureSuccess(image: ImageProxy) {
+                            val timestamp = SystemClock.elapsedRealtime()
+                            val rotation = image.imageInfo.rotationDegrees
+                            val bitmap = try {
+                                image.toBitmap().limitedTo(MAX_OCR_SIDE)
+                            } catch (e: Exception) {
+                                null
+                            } finally {
+                                image.close()
+                            }
+                            if (bitmap == null) {
+                                busy = false
+                                status = "Could not read the camera image. Try again."
+                                return
+                            }
+                            try {
+                                recognizer.process(InputImage.fromBitmap(bitmap, rotation))
+                                    .addOnSuccessListener { result ->
+                                        if (alive.value && active && generation == requestGeneration) {
+                                            text = result.text
+                                            val candidates = matchLandmarkTextAnyFloor(building = building, recognizedText = result.text, preferredFloorId = preferredFloor)
+                                            if (result.text.isBlank() || candidates.size != 1) {
+                                                clearCandidate()
+                                                status = when {
+                                                    result.text.isBlank() -> "No readable text. Move closer, hold steady and improve lighting."
+                                                    candidates.isEmpty() -> "No mapped sign matched. Frame the whole sign."
+                                                    else -> "More than one sign matched. Frame only one sign."
+                                                }
+                                            } else {
+                                                val candidate = candidates.single()
+                                                val switched = candidate.floorId != floorId
+                                                matches = if (nodeId == candidate.nodeId &&
+                                                    timestamp - capturedAt in 0L..30_000L) matches + 1 else 1
+                                                nodeId = candidate.nodeId
+                                                capturedAt = timestamp
+                                                floorId = candidate.floorId
+                                                val floorNote = if (switched) " (floor switched to match the sign)" else ""
+                                                status = if (matches >= 2) "Consistent candidate: ${candidate.name}$floorNote. No correction applied yet."
+                                                else "Candidate: ${candidate.name}$floorNote. Scan again."
                                             }
-                                        } else {
-                                            val candidate = candidates.single()
-                                            matches = if (nodeId == candidate.nodeId &&
-                                                timestamp - capturedAt in 0L..30_000L) matches + 1 else 1
-                                            nodeId = candidate.nodeId
-                                            capturedAt = timestamp
-                                            status = if (matches >= 2) "Consistent candidate: ${candidate.name}. No correction applied yet."
-                                            else "Candidate: ${candidate.name}. Scan again."
                                         }
                                     }
-                                }
-                                .addOnFailureListener { error ->
-                                    if (alive.value && generation == requestGeneration) {
-                                        clearCandidate()
-                                        status = "OCR failed: ${error.message}"
+                                    .addOnFailureListener { error ->
+                                        if (alive.value && generation == requestGeneration) {
+                                            clearCandidate()
+                                            status = "OCR failed: ${error.message}"
+                                        }
                                     }
-                                }
-                                .addOnCompleteListener {
-                                    bitmap.recycle()
-                                    if (alive.value) busy = false
-                                }
-                        } catch (e: Exception) {
-                            bitmap.recycle()
-                            busy = false
-                            clearCandidate()
-                            status = "Could not scan: ${e.message}"
+                                    .addOnCompleteListener {
+                                        bitmap.recycle()
+                                        if (alive.value) busy = false
+                                    }
+                            } catch (e: Exception) {
+                                bitmap.recycle()
+                                busy = false
+                                clearCandidate()
+                                status = "Could not scan: ${e.message}"
+                            }
                         }
-                    }
+
+                        override fun onError(exception: ImageCaptureException) {
+                            busy = false
+                            status = "Camera capture failed: ${exception.message}"
+                        }
+                    })
                 }) { Text(if (busy) "Reading…" else "Scan visible sign") }
             if (onUseObservation != null) {
                 Button(enabled = active && !busy && !submitted && nodeId != null && matches >= 2,
