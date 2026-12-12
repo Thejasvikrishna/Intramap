@@ -1,5 +1,6 @@
 package com.intramap.ui.map
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -15,6 +16,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.intramap.data.model.Building
+import com.intramap.domain.search.MapDestination
+import com.intramap.domain.search.destinationCatalog
+import com.intramap.domain.search.rankedDestinationSearch
+
+private data class PlaceHit(val building: Building, val place: MapDestination)
 
 @Composable
 fun BuildingLandingScreen(
@@ -24,7 +30,16 @@ fun BuildingLandingScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val term = query.trim()
-    val matches = buildings.filter { it.buildingName.contains(term,true) || it.description.contains(term,true) }
+    val placeHits = remember(buildings, term) {
+        if (term.length < 2) emptyList() else buildings.flatMap { b ->
+            val catalog = runCatching { b.destinationCatalog() }.getOrDefault(emptyList())
+            rankedDestinationSearch(catalog, term, 8).map { PlaceHit(b, it) }
+        }.take(12)
+    }
+    val matches = buildings.filter { b ->
+        b.buildingName.contains(term, true) || b.description.contains(term, true) ||
+            placeHits.any { it.building.buildingId == b.buildingId }
+    }
     val selected = matches.firstOrNull { it.buildingId == selectedId } ?: matches.firstOrNull()
     var chosenFloor by rememberSaveable(selected?.buildingId) { mutableStateOf<String?>(null) }
     val floor = selected?.floors?.firstOrNull { it.floorId == chosenFloor } ?: selected?.floors?.minByOrNull { it.floorNumber }
@@ -49,7 +64,7 @@ fun BuildingLandingScreen(
                         }
                         TextButton(onClick = onAccount) { Text("Account") }
                     }
-                    OutlinedTextField(query,{ query = it },placeholder = { Text("Search buildings") },singleLine = true,
+                    OutlinedTextField(query,{ query = it },placeholder = { Text("Search buildings or places") },singleLine = true,
                         trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = "" }) { Text("Clear") } },
                         shape = MaterialTheme.shapes.medium,modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
@@ -64,9 +79,21 @@ fun BuildingLandingScreen(
                     TextButton(enabled = !loading,onClick = onRefresh) { Text(if (loading) "Updating…" else "Refresh") }
                 }
                 if (status.isNotBlank()) Text(status,style = MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (placeHits.isNotEmpty()) {
+                    Text("Matching places",style = MaterialTheme.typography.labelLarge)
+                    placeHits.forEach { hit ->
+                        val floorName = hit.building.floors.firstOrNull { it.floorId == hit.place.floorId }?.floorName ?: hit.place.floorId
+                        ListItem(
+                            headlineContent = { Text(hit.place.name) },
+                            supportingContent = { Text("${hit.place.category.lowercase()} · ${hit.building.buildingName} · $floorName") },
+                            modifier = Modifier.clickable { onOpen(hit.building,hit.place.floorId) }
+                        )
+                    }
+                    HorizontalDivider()
+                }
                 when {
                     matches.isEmpty() -> {
-                        Text(if (term.isNotEmpty()) "No matching buildings" else if (loading) "Finding published maps" else "No maps available",style = MaterialTheme.typography.titleMedium)
+                        Text(if (term.isNotEmpty()) "No matching buildings or places" else if (loading) "Finding published maps" else "No maps available",style = MaterialTheme.typography.titleMedium)
                         Text(if (term.isNotEmpty()) "Try another name or clear your search." else "Published indoor maps will appear here. Editors can manage drafts from Account.",style = MaterialTheme.typography.bodyMedium)
                     }
                     selected != null -> {
