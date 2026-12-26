@@ -225,7 +225,12 @@ fun MapScreen(
             if (session.pendingFloorArrival == null) {
                 val started = System.nanoTime()
                 if (researchOn) research.log("observation","detail" to it.toString())
-                session.applyObservation(it)
+                val accepted = session.applyObservation(it)
+                if (accepted) {
+                    session.estimate?.let { e -> floorId = e.floorId }
+                    following = true
+                    recenter++
+                }
                 if (researchOn) research.log("decision","status" to session.status,"applyMs" to (System.nanoTime() - started) / 1_000_000.0)
             }
             scanning = false
