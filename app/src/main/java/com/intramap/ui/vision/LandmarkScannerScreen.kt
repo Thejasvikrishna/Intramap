@@ -213,8 +213,15 @@ fun LandmarkScannerScreen(
                                                 capturedAt = timestamp
                                                 floorId = candidate.floorId
                                                 val floorNote = if (switched) " (floor switched to match the sign)" else ""
-                                                status = if (matches >= 2) "Consistent candidate: ${candidate.name}$floorNote. No correction applied yet."
-                                                else "Candidate: ${candidate.name}$floorNote. Scan again."
+                                                val callback = currentOnUse
+                                                if (matches >= 2 && callback != null && !submitted) {
+                                                    submitted = true
+                                                    status = "Confirmed: ${candidate.name}$floorNote. Applying correction..."
+                                                    callback.invoke(CameraLandmarkObservation(candidate.nodeId, candidate.floorId, result.text, timestamp, matches))
+                                                } else {
+                                                    status = if (matches >= 2) "Consistent candidate: ${candidate.name}$floorNote. No correction applied yet."
+                                                    else "Candidate: ${candidate.name}$floorNote. Scan again."
+                                                }
                                             }
                                         }
                                     }
