@@ -30,12 +30,14 @@
 1. Create a Supabase project.
 2. Open **Database → Extensions** and enable `postgis` in the `extensions` schema.
 3. Open **SQL Editor** and run every file in `supabase/migrations` in file-name order
-   (`0001` … `0009`, `0009z`, `0010` … `0018`).
+   (`0001` … `0020`).
 
    These files are **not** a full copy of the production database: policies and functions have been
-   changed there directly (for example, only owners manage members). For a project that is already
-   running, do not apply `0009z` or `0018` without comparing them with its current policies first.
-   A database built from these files alone is less strict than production.
+   changed there directly (for example, only owners manage members). `0010` and `0011` also depend on
+   a recording-read function and policy that were never committed to this repository, so a fresh
+   database may fail there. For a project that is already running, do not re-run migrations without
+   comparing them with its current policies first. A database built from these files alone is less
+   strict than production.
 
 4. Create private Storage buckets, and add policies so only building editors can write:
 
