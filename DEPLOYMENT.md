@@ -32,8 +32,10 @@
 3. Open **SQL Editor** and run every file in `supabase/migrations` in file-name order
    (`0001` … `0009`, `0009z`, `0010` … `0018`).
 
-   For a project that is **already running**, back it up and run only `0009z_recording_read_baseline.sql`
-   (safe to repeat) and then `0018_security_hardening.sql` (once).
+   These files are **not** a full copy of the production database: policies and functions have been
+   changed there directly (for example, only owners manage members). For a project that is already
+   running, do not apply `0009z` or `0018` without comparing them with its current policies first.
+   A database built from these files alone is less strict than production.
 
 4. Create private Storage buckets, and add policies so only building editors can write:
 
