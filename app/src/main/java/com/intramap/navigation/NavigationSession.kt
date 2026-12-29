@@ -38,6 +38,9 @@ enum class FloorTravelMode {
     ELEVATOR
 }
 
+/** Consecutive accepted steps near the destination before arrival is announced. */
+private const val ARRIVAL_UPDATES = 2
+
 class NavigationSession(
     val building: Building,
     private val nowMs: () -> Long = { SystemClock.elapsedRealtime() }
@@ -382,18 +385,18 @@ class NavigationSession(
             status = "$message Choose a destination."
             return
         }
+        val adjacent = HashMap<String, MutableList<String>>()
+        building.edges.filter { it.isAvailable }.forEach { edge ->
+            adjacent.getOrPut(edge.sourceNodeId) { mutableListOf() }.add(edge.destinationNodeId)
+            adjacent.getOrPut(edge.destinationNodeId) { mutableListOf() }.add(edge.sourceNodeId)
+        }
         val component = mutableSetOf<String>()
         val queue = java.util.ArrayDeque<String>()
         componentAnchorId?.let { component.add(it); queue.add(it) }
         while (queue.isNotEmpty()) {
             val id = queue.removeFirst()
-            building.edges.filter { it.isAvailable }.forEach { edge ->
-                val other = when (id) {
-                    edge.sourceNodeId -> edge.destinationNodeId
-                    edge.destinationNodeId -> edge.sourceNodeId
-                    else -> null
-                }
-                if (other != null && nodes[other]?.floorId == e.floorId && component.add(other)) queue.add(other)
+            adjacent[id].orEmpty().forEach { other ->
+                if (nodes[other]?.floorId == e.floorId && component.add(other)) queue.add(other)
             }
         }
         val allowed = building.edges.filter { edge ->
@@ -501,12 +504,17 @@ class NavigationSession(
             nextIndex++
             reachedCount = 0
         }
+        // A step can carry the estimate past a waypoint without two updates inside its radius.
+        while (hasPassedNext(e)) {
+            nextIndex++
+            reachedCount = 0
+        }
         val dest = destination
         val reachedLast = nextIndex == routeNodes.lastIndex
         if (dest != null && reachedLast && dest.floorId == e.floorId &&
             distance(e, dest) <= 1.5 && e.spreadM <= 2.0
         ) arrivalCount++ else arrivalCount = 0
-        if (arrivalCount >= 3) {
+        if (arrivalCount >= ARRIVAL_UPDATES) {
             arrived = true
             status = "Estimated arrival at ${dest?.name}. Verify the destination sign."
             pauseMotion()
@@ -522,6 +530,20 @@ class NavigationSession(
         if (offRouteCount >= 3 && nowMs() - lastRerouteMs >= 8_000L) {
             reroute("Sustained route deviation detected. Route recalculated.")
         }
+    }
+
+    /**
+     * True once the estimate is already on the segment after the next waypoint. Never skips a
+     * floor connector, because that requires the following node to be on the same floor.
+     */
+    private fun hasPassedNext(e: LabEstimate): Boolean {
+        val next = routeNodes.getOrNull(nextIndex) ?: return false
+        val following = routeNodes.getOrNull(nextIndex + 1) ?: return false
+        if (next.floorId != e.floorId || following.floorId != e.floorId) return false
+        if (e.spreadM > 2.0 || distance(e, next) > 4.0) return false
+        val p = projectPoint(e.x, e.y, next, following)
+        val alongM = p.t * hypot((following.x - next.x).toDouble(), (following.y - next.y).toDouble())
+        return alongM >= 0.5 && p.distance <= 1.5
     }
 
     private fun refresh() {

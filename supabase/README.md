@@ -2,8 +2,8 @@
 
 1. Create a Supabase project.
 2. Database > Extensions: enable `postgis` (schema `extensions`).
-3. SQL Editor: run `migrations/0001_schema.sql`, then `migrations/0002_rls.sql`.
-4. Storage: create private buckets `floor-plans`, `reference-images`, `path-recordings`; add policies so only building editors can write.
+3. SQL Editor: run every file in `migrations/` in file-name order.
+4. Storage: create private buckets `floor-plans`, `reference_images`, `path-recordings`; add policies so only building editors can write.
 5. Authentication: enable Email provider; create your admin user.
 6. Add to `local.properties` (never commit):
 

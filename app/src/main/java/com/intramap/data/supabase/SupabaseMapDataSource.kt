@@ -3,6 +3,9 @@ package com.intramap.data.supabase
 import com.intramap.data.model.*
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.query.Order
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -33,19 +36,36 @@ import kotlinx.serialization.Serializable
 
 /** Published versions only. Missing required place metadata fails refresh rather than erasing it. */
 class SupabaseMapDataSource(private val client: SupabaseClient) {
-    suspend fun fetchPublishedMaps(): List<PublishedMap> {
-        val versions = client.from("map_versions").select { filter { eq("status","published") } }.decodeList<VersionRow>()
-        if (versions.isEmpty()) return emptyList()
-        val buildings = client.from("buildings").select().decodeList<BuildingRow>().associateBy { it.id }
-        return versions.mapNotNull { version ->
+    suspend fun fetchPublishedMaps(): List<PublishedMap> = coroutineScope {
+        val versions = fetchAllRows { from, to ->
+            client.from("map_versions").select {
+                filter { eq("status","published") }; order("id",Order.ASCENDING); range(from,to)
+            }.decodeList<VersionRow>()
+        }
+        if (versions.isEmpty()) return@coroutineScope emptyList()
+        val buildings = fetchAllRows { from, to ->
+            client.from("buildings").select { order("id",Order.ASCENDING); range(from,to) }.decodeList<BuildingRow>()
+        }.associateBy { it.id }
+        versions.mapNotNull { version ->
             val owner = buildings[version.buildingId] ?: return@mapNotNull null
             require(version.placesSchemaVersion in 0..1) { "Unsupported published place schema" }
-            val floors = client.from("floors").select { filter { eq("version_id",version.id) } }.decodeList<FloorRow>()
-            val nodes = client.from("map_nodes").select { filter { eq("version_id",version.id) } }.decodeList<NodeRow>()
-            val edges = client.from("map_edges").select { filter { eq("version_id",version.id) } }.decodeList<EdgeRow>()
-            val places = if (version.placesSchemaVersion == 1) client.from("map_places").select {
-                filter { eq("version_id",version.id) }
-            }.decodeList<DraftMappedPlace>() else emptyList()
+            // The four tables are independent, so request them concurrently.
+            val floorsJob = async { fetchAllRows { from, to -> client.from("floors").select {
+                filter { eq("version_id",version.id) }; order("floor_key",Order.ASCENDING); range(from,to)
+            }.decodeList<FloorRow>() } }
+            val nodesJob = async { fetchAllRows { from, to -> client.from("map_nodes").select {
+                filter { eq("version_id",version.id) }; order("node_key",Order.ASCENDING); range(from,to)
+            }.decodeList<NodeRow>() } }
+            val edgesJob = async { fetchAllRows { from, to -> client.from("map_edges").select {
+                filter { eq("version_id",version.id) }; order("edge_key",Order.ASCENDING); range(from,to)
+            }.decodeList<EdgeRow>() } }
+            val placesJob = async { if (version.placesSchemaVersion == 1) fetchAllRows { from, to -> client.from("map_places").select {
+                filter { eq("version_id",version.id) }; order("place_id",Order.ASCENDING); range(from,to)
+            }.decodeList<DraftMappedPlace>() } else emptyList() }
+            val floors = floorsJob.await()
+            val nodes = nodesJob.await()
+            val edges = edgesJob.await()
+            val places = placesJob.await()
             val nodeKeys = nodes.map { it.nodeKey }.toSet()
             require(places.all { it.versionId == version.id && it.nodeKey in nodeKeys }) { "Published place references missing geometry" }
             require(places.map { it.placeId }.distinct().size == places.size) { "Duplicate published place IDs" }

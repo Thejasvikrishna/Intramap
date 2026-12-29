@@ -29,18 +29,17 @@
 
 1. Create a Supabase project.
 2. Open **Database → Extensions** and enable `postgis` in the `extensions` schema.
-3. Open **SQL Editor** and run:
+3. Open **SQL Editor** and run every file in `supabase/migrations` in file-name order
+   (`0001` … `0009`, `0009z`, `0010` … `0018`).
 
-```text
-supabase/migrations/0001_schema.sql
-supabase/migrations/0002_rls.sql
-```
+   For a project that is **already running**, back it up and run only `0009z_recording_read_baseline.sql`
+   (safe to repeat) and then `0018_security_hardening.sql` (once).
 
-4. Create private Storage buckets:
+4. Create private Storage buckets, and add policies so only building editors can write:
 
 ```text
 floor-plans
-reference-images
+reference_images
 path-recordings
 ```
 
@@ -68,7 +67,7 @@ Run the app on a physical Android device. The prior successful unit-test command
 
 ## Validation checklist
 
-1. Configure Supabase and run both migrations.
+1. Configure Supabase and run all migrations.
 2. Build and install the app.
 3. Sign in as an authorized building editor.
 4. Create a real building and draft map version.

@@ -48,12 +48,12 @@ fun selectRoutingStart(
 
         var score = distance
         if (headingRadians != null) {
-            val bearing = Math.atan2(node.y - y, node.x - x).toFloat()
+            // Map convention used by PDR: 0 rad is up (-y), increasing clockwise.
+            val bearing = Math.atan2(node.x - x, y - node.y).toFloat()
             val difference = abs(normalizeAngle(bearing - headingRadians))
             if (difference > Math.PI * 0.75) score += 3.0
         }
-        score + route.totalDistance * 0.05
-        node.nodeId to score
+        node.nodeId to (score + route.totalDistance * 0.05)
     }
 
     return scored.minByOrNull { it.second }?.first

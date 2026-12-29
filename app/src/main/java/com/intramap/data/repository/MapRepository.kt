@@ -5,6 +5,9 @@ import com.intramap.data.model.Building
 import com.intramap.data.model.PublishedMap
 import com.intramap.data.supabase.SupabaseClientFactory
 import com.intramap.data.supabase.SupabaseMapDataSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -37,11 +40,18 @@ class MapRepository(
         val remote = remoteSource
             ?: return Result.failure(IllegalStateException("Supabase is not configured."))
 
-        return runCatching {
+        return try {
             val remoteMaps = remote.fetchPublishedMaps()
-            offlineCache.save(remoteMaps)
-            cache = loadLocal()
-            remoteMaps.size
+            // Serialising and writing large maps must not run on the UI thread.
+            cache = withContext(Dispatchers.IO) {
+                offlineCache.save(remoteMaps)
+                loadLocal()
+            }
+            Result.success(remoteMaps.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
