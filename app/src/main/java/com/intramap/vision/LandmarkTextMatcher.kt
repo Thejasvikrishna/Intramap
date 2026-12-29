@@ -23,7 +23,7 @@ private data class Candidate(val match: LandmarkTextMatch, val expected: String,
  * Finds mapped signs on one floor in recognized text.
  * Exact whole-word phrases win. Only if none exist, a phrase is accepted when every word matches in order,
  * allowing one OCR character error in words of five or more letters (never in words containing digits).
- * A name that is only a sub-phrase of another matched name ("Lab" inside "Computer Lab") is dropped.
+ * Short names are not matched inside a longer sign with a conflicting room number.
  */
 fun matchLandmarkText(
     building: Building,
@@ -31,32 +31,45 @@ fun matchLandmarkText(
     floorId: String
 ): List<LandmarkTextMatch> {
     val observed = normalizeSignText(recognizedText)
-
-    if (observed.isBlank()) {
-        return emptyList()
-    }
+    if (observed.isBlank()) return emptyList()
 
     val observedWords = observed.split(' ')
-    val paddedObservation = " $observed "
-
-    val candidates = building.nodes
-        .filter { node ->
-            node.floorId == floorId &&
-                    node.type != "JUNCTION"
-        }
-        .mapNotNull { node ->
-            val expected = normalizeSignText(node.name)
-            if (expected.length < 3) return@mapNotNull null
-            val exact = paddedObservation.contains(" $expected ")
-            if (exact || containsFuzzyPhrase(observedWords, expected.split(' '))) {
-                Candidate(LandmarkTextMatch(node.nodeId, node.name, node.floorId), expected, exact)
-            } else {
-                null
+    val floorNodes = building.nodes.filter { it.floorId == floorId && it.type != "JUNCTION" }
+    val conflictingSpans = floorNodes.flatMap { node ->
+        val expected = normalizeSignText(node.name).split(' ')
+        if (expected.size < 2 || expected.none { it.any(Char::isDigit) } || expected.all { it.any(Char::isDigit) }) {
+            emptyList()
+        } else {
+            (0..observedWords.size - expected.size).mapNotNull { start ->
+                val differsOnlyInNumber = expected.indices.any { i ->
+                    expected[i].any(Char::isDigit) && observedWords[start + i] != expected[i]
+                } && expected.indices.all { i ->
+                    val word = observedWords[start + i]
+                    if (expected[i].any(Char::isDigit)) word.any(Char::isDigit) else wordMatches(expected[i], word)
+                }
+                if (differsOnlyInNumber) start until start + expected.size else null
             }
         }
+    }
+
+    val candidates = floorNodes.mapNotNull { node ->
+        val expected = normalizeSignText(node.name)
+        if (expected.length < 3) return@mapNotNull null
+        val words = expected.split(' ')
+        val starts = (0..observedWords.size - words.size).filter { start ->
+            words.any { it.any(Char::isDigit) } || conflictingSpans.none { span ->
+                start in span && start + words.lastIndex in span
+            }
+        }
+        val exact = starts.any { start -> words.indices.all { words[it] == observedWords[start + it] } }
+        if (exact || starts.any { start -> words.indices.all { wordMatches(words[it], observedWords[start + it]) } }) {
+            Candidate(LandmarkTextMatch(node.nodeId, node.name, node.floorId), expected, exact)
+        } else {
+            null
+        }
+    }
 
     val pool = candidates.filter { it.exact }.ifEmpty { candidates }
-
     return pool
         .filter { a ->
             pool.none { b ->
@@ -77,14 +90,6 @@ fun matchLandmarkTextAnyFloor(
     return building.floors.map { it.floorId }
         .filter { it != preferredFloorId }
         .flatMap { matchLandmarkText(building, recognizedText, it) }
-}
-
-private fun containsFuzzyPhrase(observed: List<String>, expected: List<String>): Boolean {
-    if (expected.isEmpty() || observed.size < expected.size) return false
-    for (start in 0..observed.size - expected.size) {
-        if (expected.indices.all { wordMatches(expected[it], observed[start + it]) }) return true
-    }
-    return false
 }
 
 private fun wordMatches(expected: String, observed: String): Boolean {

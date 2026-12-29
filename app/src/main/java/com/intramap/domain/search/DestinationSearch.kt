@@ -47,6 +47,6 @@ private fun searchScore(d: MapDestination, q: String, tokens: List<String>): Int
             else -> return null
         }
     }
-    if (name == q) total -= 20 else if (name.startsWith(q)) total -= 10
+    if (name == q) total -= 20 else if (name.startsWith("$q ")) total -= 10
     return total
 }
